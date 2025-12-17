@@ -232,6 +232,8 @@ static int clipPolygonToPlane(const ClipVertex *inVertices, int inCount, ClipVer
 // MAIN COLLISION ROUTINE
 // ------------------------------------------------------------------------------------------------
 
+#define COLLIDE_DEBUG 1
+
 int Manifold::collide(Rigid *bodyA, Rigid *bodyB, Contact *contacts)
 {
 	// Cast to Box* to access size member (OBB collision only works with boxes)
@@ -244,6 +246,11 @@ int Manifold::collide(Rigid *bodyA, Rigid *bodyB, Contact *contacts)
 	Matrix3f RB = bodyB->pose.orientation.toRotationMatrix();
 	Vector3f hA = boxA->size * 0.5f;
 	Vector3f hB = boxB->size * 0.5f;
+
+#if COLLIDE_DEBUG
+	// Print every frame for step-through debugging
+	bool shouldLog = true;
+#endif
 
 	float minPen = INFINITY;
 	int bestAxis = -1;
@@ -275,6 +282,26 @@ int Manifold::collide(Rigid *bodyA, Rigid *bodyB, Contact *contacts)
 	// 2. Contact Generation
 	int numContacts = 0;
 
+#if COLLIDE_DEBUG
+	if (shouldLog)
+	{
+		std::cout << "=== SAT Result ===" << std::endl;
+		std::cout << "bestAxis: " << bestAxis << " (";
+		if (bestAxis < 3)
+			std::cout << "FaceA axis " << bestAxis;
+		else if (bestAxis < 6)
+			std::cout << "FaceB axis " << (bestAxis - 3);
+		else
+			std::cout << "Edge-Edge";
+		std::cout << ")" << std::endl;
+		std::cout << "minPen: " << minPen << std::endl;
+		std::cout << "normal: " << normal.transpose() << std::endl;
+		std::cout << "pA: " << pA.transpose() << " hA: " << hA.transpose() << std::endl;
+		std::cout << "pB: " << pB.transpose() << " hB: " << hB.transpose() << std::endl;
+		std::cout << std::flush;
+	}
+#endif
+
 	// Add small bias to separate face contacts from edge contacts
 	// If the penetration is very small, we might prefer face-face logic for stability
 
@@ -298,12 +325,24 @@ int Manifold::collide(Rigid *bodyA, Rigid *bodyB, Contact *contacts)
 		if (bestAxis >= 3)
 			refNormal = -normal;
 
+		// Defensive check: ensure refNormal points from reference toward incident
+		Vector3f toInc = pInc - pRef;
+		if (refNormal.dot(toInc) < 0.0f)
+			refNormal = -refNormal;
+
 		// Get Incident Face Vertices (in World Space)
 		ClipVertex incidentPoly[8]; // Max 8 after clipping
 		getIncidentFace(hInc, pInc, RInc, refNormal, incidentPoly);
 		int vertexCount = 4;
 
-		//
+#if COLLIDE_DEBUG
+		if (shouldLog)
+		{
+			std::cout << "Incident face vertices:" << std::endl;
+			for (int i = 0; i < 4; ++i)
+				std::cout << "  v" << i << ": " << incidentPoly[i].v.transpose() << std::endl;
+		}
+#endif
 
 		// Clip against the 4 side planes of the Reference Face
 		// We work in Reference Body's local space for simpler plane definitions?
@@ -319,6 +358,14 @@ int Manifold::collide(Rigid *bodyA, Rigid *bodyB, Contact *contacts)
 			refAxisIdx = 1;
 		if (std::abs(localRefNormal.z()) > std::abs(localRefNormal.x()) && std::abs(localRefNormal.z()) > std::abs(localRefNormal.y()))
 			refAxisIdx = 2;
+
+#if COLLIDE_DEBUG
+		if (shouldLog)
+		{
+			std::cout << "refAxisIdx: " << refAxisIdx << " localRefNormal: " << localRefNormal.transpose() << std::endl;
+			std::cout << "hRef: " << hRef.transpose() << std::endl;
+		}
+#endif
 
 		// Define the 4 side planes of the Reference Box
 		int planeIdx = 0;
@@ -343,6 +390,15 @@ int Manifold::collide(Rigid *bodyA, Rigid *bodyB, Contact *contacts)
 
 		ClipVertex clippedPoly[8];
 
+#if COLLIDE_DEBUG
+		if (shouldLog)
+		{
+			std::cout << "Side planes:" << std::endl;
+			for (int i = 0; i < 4; ++i)
+				std::cout << "  plane" << i << ": n=" << sideNormals[i].transpose() << " offset=" << sideOffsets[i] << std::endl;
+		}
+#endif
+
 		// Clip loop
 		for (int i = 0; i < 4; ++i)
 		{
@@ -350,6 +406,11 @@ int Manifold::collide(Rigid *bodyA, Rigid *bodyB, Contact *contacts)
 			// Wait, clipPolygonToPlane keeps points BEHIND the plane (dot - offset <= 0).
 			// Our side planes point OUTWARD. So we want to keep points BEHIND the outward normal.
 			// Correct.
+
+#if COLLIDE_DEBUG
+			if (shouldLog)
+				std::cout << "After clip " << i << ": " << newCount << " vertices" << std::endl;
+#endif
 
 			if (newCount == 0)
 				return 0;
@@ -359,6 +420,15 @@ int Manifold::collide(Rigid *bodyA, Rigid *bodyB, Contact *contacts)
 			for (int k = 0; k < newCount; ++k)
 				incidentPoly[k] = clippedPoly[k];
 		}
+
+#if COLLIDE_DEBUG
+		if (shouldLog)
+		{
+			std::cout << "After clipping, " << vertexCount << " vertices:" << std::endl;
+			for (int i = 0; i < vertexCount; ++i)
+				std::cout << "  v" << i << ": " << incidentPoly[i].v.transpose() << std::endl;
+		}
+#endif
 
 		// Final Filter: Keep only points behind the Reference Face Plane
 		// Note: The reference face plane might push the points OUT if we only clip.
@@ -370,9 +440,22 @@ int Manifold::collide(Rigid *bodyA, Rigid *bodyB, Contact *contacts)
 
 		float refFaceOffset = refNormal.dot(pRef) + hRef(refAxisIdx); // Plane equation of face surface
 
+#if COLLIDE_DEBUG
+		if (shouldLog)
+		{
+			std::cout << "refNormal: " << refNormal.transpose() << std::endl;
+			std::cout << "refFaceOffset: " << refFaceOffset << " (pRef=" << pRef.transpose() << " hRef[" << refAxisIdx << "]=" << hRef(refAxisIdx) << ")" << std::endl;
+		}
+#endif
+
 		for (int i = 0; i < vertexCount; ++i)
 		{
 			float dist = refNormal.dot(incidentPoly[i].v) - refFaceOffset;
+
+#if COLLIDE_DEBUG
+			if (shouldLog)
+				std::cout << "  Vertex " << i << ": dist=" << dist << " (threshold 0.01)" << std::endl;
+#endif
 
 			// If strictly below (or within epsilon), it's a contact
 			if (dist <= 0.01f) // slight epsilon
@@ -382,6 +465,10 @@ int Manifold::collide(Rigid *bodyA, Rigid *bodyB, Contact *contacts)
 
 				contacts[numContacts].normal = normal; // Always A->B
 				contacts[numContacts].feature.value = incidentPoly[i].feature;
+
+				// Debug info
+				contacts[numContacts].type = (bestAxis < 3) ? Manifold::CONTACT_FACE_A : Manifold::CONTACT_FACE_B;
+				contacts[numContacts].axisIndex = bestAxis;
 
 				// Calculate rA and rB (Local offsets from COM)
 				// World Point is incidentPoly[i].v
@@ -401,9 +488,19 @@ int Manifold::collide(Rigid *bodyA, Rigid *bodyB, Contact *contacts)
 
 				contacts[numContacts].C0 = Vector3f(-dist + COLLISION_MARGIN, 0.0f, 0.0f);
 
+#if COLLIDE_DEBUG
+				if (shouldLog)
+					std::cout << "    -> CONTACT " << numContacts << " at " << contactPoint.transpose() << std::endl;
+#endif
+
 				numContacts++;
 			}
 		}
+
+#if COLLIDE_DEBUG
+		if (shouldLog)
+			std::cout << "Total face contacts: " << numContacts << std::endl;
+#endif
 	}
 	else
 	{
@@ -470,6 +567,10 @@ int Manifold::collide(Rigid *bodyA, Rigid *bodyB, Contact *contacts)
 		contacts[0].rA = contactPt - pA;
 		contacts[0].rB = contactPt - pB;
 		contacts[0].feature.value = 100; // arbitrary
+
+		// Debug info
+		contacts[0].type = Manifold::CONTACT_EDGE;
+		contacts[0].axisIndex = bestAxis;
 
 		// Depth
 		contacts[0].C0 = Vector3f(minPen + COLLISION_MARGIN, 0.0f, 0.0f);

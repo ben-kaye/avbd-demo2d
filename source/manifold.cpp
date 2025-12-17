@@ -221,20 +221,75 @@ void Manifold::draw() const
     if (!SHOW_CONTACTS)
         return;
 
-    Vector3f red(1.0f, 0.0f, 0.0f);
+    // Colors for different contact types
+    Vector3f colorFaceA(1.0f, 0.5f, 0.0f);  // Orange - Face of body A
+    Vector3f colorFaceB(0.0f, 1.0f, 1.0f);  // Cyan - Face of body B
+    Vector3f colorEdge(1.0f, 0.0f, 1.0f);   // Magenta - Edge-edge
+
     std::vector<LineVertex> points;
+    std::vector<LineVertex> normals;
     points.reserve(numContacts * 2);
+    normals.reserve(numContacts * 2);
+
+    float normalLength = 0.5f; // Length of normal visualization
 
     for (int i = 0; i < numContacts; i++)
     {
+        // Choose color based on contact type
+        Vector3f color;
+        switch (contacts[i].type)
+        {
+        case CONTACT_FACE_A:
+            color = colorFaceA;
+            break;
+        case CONTACT_FACE_B:
+            color = colorFaceB;
+            break;
+        case CONTACT_EDGE:
+            color = colorEdge;
+            break;
+        default:
+            color = Vector3f(1.0f, 1.0f, 1.0f); // White for unknown
+        }
+
         // Visualize the contact points in World Space
         Vector3f pA = bodyA->pose.position + contacts[i].rA;
         Vector3f pB = bodyB->pose.position + contacts[i].rB;
+        Vector3f contactPt = (pA + pB) * 0.5f; // Average point
 
-        // Draw points on both bodies (should be coincident ideally)
-        points.push_back({pA, red});
-        points.push_back({pB, red});
+        // Draw points on both bodies
+        points.push_back({pA, color});
+        points.push_back({pB, color});
+
+        // Draw contact normal (white line from contact point)
+        Vector3f normalEnd = contactPt + contacts[i].normal * normalLength;
+        normals.push_back({contactPt, Vector3f(1.0f, 1.0f, 1.0f)});
+        normals.push_back({normalEnd, Vector3f(1.0f, 1.0f, 1.0f)});
+
+        // Draw axis indicator (colored by axis: X=red, Y=green, Z=blue)
+        // For face contacts, show which axis
+        int axis = contacts[i].axisIndex % 3; // 0=X, 1=Y, 2=Z
+        Vector3f axisColor;
+        switch (axis)
+        {
+        case 0:
+            axisColor = Vector3f(1, 0, 0);
+            break; // X = Red
+        case 1:
+            axisColor = Vector3f(0, 1, 0);
+            break; // Y = Green
+        case 2:
+            axisColor = Vector3f(0, 0, 1);
+            break; // Z = Blue
+        }
+
+        // Small offset line showing which axis
+        Vector3f axisDir = Vector3f::Zero();
+        axisDir(axis) = normalLength * 0.5f;
+        normals.push_back({contactPt, axisColor});
+        normals.push_back({contactPt + axisDir, axisColor});
     }
 
-    g_Renderer->drawPoints(points, 6.0f);
+    g_Renderer->drawPoints(points, 8.0f);
+    g_Renderer->drawLines(normals, 2.0f);
 }

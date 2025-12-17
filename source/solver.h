@@ -268,6 +268,13 @@ struct Manifold : Force
         int value;
     };
 
+    enum ContactType
+    {
+        CONTACT_FACE_A,  // Face of body A (axis 0-2)
+        CONTACT_FACE_B,  // Face of body B (axis 3-5)
+        CONTACT_EDGE     // Edge-edge contact (axis 6-14)
+    };
+
     struct Contact
     {
         EIGEN_MAKE_ALIGNED_OPERATOR_NEW
@@ -283,6 +290,10 @@ struct Manifold : Force
 
         Vector3f C0;
         bool stick;
+
+        // Debug info
+        ContactType type;
+        int axisIndex; // Which axis was the separating axis (0-14)
     };
 
     Contact contacts[2];
