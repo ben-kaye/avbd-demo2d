@@ -48,7 +48,7 @@ static void sceneBoxDrop(Solver *solver)
 {
     solver->clear();
     new Box(solver, {100, 1, 100}, 0.0f, 0.5f, {0, -0.5f, 0});
-    new Box(solver, {1, 1, 1}, 1.0f, 0.5f, {0, 1, 0});
+    new Box(solver, {1, 1, 1}, 1.0f, 0.5f, {0, 0.6f, 0});
 }
 
 static void sceneDynamicFriction(Solver *solver)

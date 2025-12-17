@@ -64,7 +64,7 @@ float fov = 45.0f;
 // ----------------------------------------------------------------------------
 // APP STATE
 // ----------------------------------------------------------------------------
-int currScene = 4;
+int currScene = 2; // Box Drop
 Vector3f boxSize = Vector3f(1.0f, 1.0f, 1.0f);
 Vector3f boxVelocity = Vector3f(0, 0, 0);
 float boxFriction = 0.5f;
@@ -424,15 +424,8 @@ int main(int argc, char *argv[])
     ImGui_ImplOpenGL3_Init("#version 330 core");
 #endif
 
-    // Initial Scene Setup
-    Box *ground = new Box(solver, Vector3f(40, 1, 40), 0.0f, 1.0f, Vector3f(0, -0.5f, 0), Vector3f::Zero()); // Larger ground plane
-    Box *cube = new Box(solver, Vector3f(1, 1, 1), 1.0f, 0.5f, Vector3f(0, 5, 0), Vector3f::Zero());
-
-    // Rotate cube 60 degrees around Y axis
-    float angle = 60.0f * PI / 180.0f; // 60 degrees in radians
-    cube->pose.orientation = Quaternionf(AngleAxisf(angle, Vector3f::UnitY()));
-    cube->initial.orientation = cube->pose.orientation;
-    cube->inertial.orientation = cube->pose.orientation;
+    // Initial Scene Setup - load the default scene
+    scenes[currScene](solver);
 
 #ifdef __EMSCRIPTEN__
     emscripten_set_main_loop(mainLoop, 0, 1);
