@@ -94,10 +94,10 @@ void Solver::defaultParams()
     dt = 1.0f / 60.0f;
     gravity = -10.0f;
     iterations = 10;
-    beta = 10.0f;  // Paper uses β = 10 for all examples (Section 4, Table 2)
-    alpha = 0.95f; // Paper uses α = 0.95 (Section 3.6)
-    gamma = 0.99f; // Paper uses γ = 0.99 (Section 3.7)
-    postStabilize = true;
+    beta = 10.0f;          // Paper uses β = 10 for all examples (Section 4, Table 2)
+    alpha = 0.95f;         // Paper uses α = 0.95 (Section 3.6) - prevents explosive error correction
+    gamma = 0.99f;         // Paper uses γ = 0.99 (Section 3.7) - warm start decay
+    postStabilize = false; // Paper uses Baumgarte-like approach (α=0.95) instead of post stabilization
 }
 
 void Solver::step()
@@ -184,9 +184,6 @@ void Solver::step()
 
         // Initialize current pose to the predicted inertial pose
         body->pose = body->inertial;
-
-        // Update cached World Inverse Inertia
-        body->updateInertia();
     }
 
     // --------------------------------------------------------

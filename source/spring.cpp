@@ -107,15 +107,15 @@ Vector6f Spring::computeGeometricStiffness(Rigid *body, int row, float lambdaPlu
     // Column norms of (I - n⊗n) are approximately 1 for each column
     // (since ||col_i||² = (1-ni²)² + nj²*ni² + nk²*ni² = 1-ni² for unit n)
     Vector3f linDiag;
-    linDiag.x() = std::sqrt(1.0f - n.x()*n.x());
-    linDiag.y() = std::sqrt(1.0f - n.y()*n.y());
-    linDiag.z() = std::sqrt(1.0f - n.z()*n.z());
+    linDiag.x() = std::sqrt(1.0f - n.x() * n.x());
+    linDiag.y() = std::sqrt(1.0f - n.y() * n.y());
+    linDiag.z() = std::sqrt(1.0f - n.z() * n.z());
     linDiag *= invDist * std::abs(lambdaPlus);
 
     // Angular part: More complex, approximate with lever arm scaling
     Vector3f r_world = (body == bodyA) ? rA_world : rB_world;
     float leverArm = r_world.norm();
-    Vector3f angDiag = linDiag * leverArm;  // Scale by lever arm
+    Vector3f angDiag = linDiag * leverArm; // Scale by lever arm
 
     Vector6f result;
     result.head<3>() = linDiag;

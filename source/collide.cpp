@@ -232,7 +232,7 @@ static int clipPolygonToPlane(const ClipVertex *inVertices, int inCount, ClipVer
 // MAIN COLLISION ROUTINE
 // ------------------------------------------------------------------------------------------------
 
-#define COLLIDE_DEBUG 1
+#define COLLIDE_DEBUG 0
 
 int Manifold::collide(Rigid *bodyA, Rigid *bodyB, Contact *contacts)
 {
@@ -403,9 +403,9 @@ int Manifold::collide(Rigid *bodyA, Rigid *bodyB, Contact *contacts)
 		for (int i = 0; i < 4; ++i)
 		{
 			int newCount = clipPolygonToPlane(incidentPoly, vertexCount, clippedPoly, sideNormals[i], sideOffsets[i]); // Clip inward (keep material)
-			// Wait, clipPolygonToPlane keeps points BEHIND the plane (dot - offset <= 0).
-			// Our side planes point OUTWARD. So we want to keep points BEHIND the outward normal.
-			// Correct.
+																													   // Wait, clipPolygonToPlane keeps points BEHIND the plane (dot - offset <= 0).
+																													   // Our side planes point OUTWARD. So we want to keep points BEHIND the outward normal.
+																													   // Correct.
 
 #if COLLIDE_DEBUG
 			if (shouldLog)
@@ -460,8 +460,8 @@ int Manifold::collide(Rigid *bodyA, Rigid *bodyB, Contact *contacts)
 			// If strictly below (or within epsilon), it's a contact
 			if (dist <= 0.01f) // slight epsilon
 			{
-				if (numContacts >= 2)
-					break; // Limit contacts per manifold
+				if (numContacts >= 4)
+					break; // Limit contacts per manifold (4 for 3D face-face)
 
 				contacts[numContacts].normal = normal; // Always A->B
 				contacts[numContacts].feature.value = incidentPoly[i].feature;

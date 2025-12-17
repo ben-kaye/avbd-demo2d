@@ -26,8 +26,8 @@ using namespace Eigen;
 // Define Vector6f for spatial vectors (not provided by Eigen by default)
 typedef Matrix<float, 6, 1> Vector6f;
 
-#define MAX_ROWS 6                // Most number of rows an individual constraint can have (2 contacts * 3 rows each)
-#define PENALTY_MIN 1.0f          // Minimum penalty parameter
+#define MAX_ROWS 12               // Most number of rows an individual constraint can have (4 contacts * 3 rows each)
+#define PENALTY_MIN 1000.0f       // Minimum penalty parameter (must be comparable to m/dt² for proper constraint enforcement)
 #define PENALTY_MAX 1000000000.0f // Maximum penalty parameter
 #define COLLISION_MARGIN 0.0005f  // Margin for collision detection to avoid flickering contacts
 #define STICK_THRESH 0.01f        // Position threshold for sticking contacts (ie static friction)
@@ -109,10 +109,7 @@ struct Rigid
     // Inertia
     float mass;
     float invMass;
-    Matrix3f inertiaTensor;    // Local inertia tensor
-    Matrix3f intertiaWorld;     // Cached world inertia
-    Matrix3f invInertiaTensor; // Local inverse inertia
-    Matrix3f invInertiaWorld;  // Cached world inverse inertia
+    Matrix3f inertiaTensor; // Local inertia tensor
 
     // Generic Collision Mesh Data (Convex Hull)
     // Vertices are stored in Local Space
@@ -128,10 +125,6 @@ struct Rigid
 
     // Virtual draw to allow subclasses to override or use generic mesh drawing
     virtual void draw();
-
-    // Updates the World Inertia Tensor (call after integration)
-    void updateInertia();
-
     // Helper: Get linear velocity at a specific world point (v + w x r)
     Vector3f getVelocityAtPoint(const Vector3f &worldPoint) const
     {
@@ -270,9 +263,9 @@ struct Manifold : Force
 
     enum ContactType
     {
-        CONTACT_FACE_A,  // Face of body A (axis 0-2)
-        CONTACT_FACE_B,  // Face of body B (axis 3-5)
-        CONTACT_EDGE     // Edge-edge contact (axis 6-14)
+        CONTACT_FACE_A, // Face of body A (axis 0-2)
+        CONTACT_FACE_B, // Face of body B (axis 3-5)
+        CONTACT_EDGE    // Edge-edge contact (axis 6-14)
     };
 
     struct Contact
@@ -296,7 +289,7 @@ struct Manifold : Force
         int axisIndex; // Which axis was the separating axis (0-14)
     };
 
-    Contact contacts[2];
+    Contact contacts[4];
     int numContacts;
     float friction;
 

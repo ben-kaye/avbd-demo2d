@@ -33,15 +33,13 @@ static void computeBasis(const Vector3f &n, Vector3f &u, Vector3f &v)
 Manifold::Manifold(Solver *solver, Rigid *bodyA, Rigid *bodyB)
     : Force(solver, bodyA, bodyB), numContacts(0)
 {
-    // Initialize defaults for the constraint rows
-    // 3 rows per contact: Normal, Tangent u, Tangent v (Paper Eq. 15)
-    for (int i = 0; i < MAX_ROWS; ++i)
-    {
-        fmax[i] = 0.0f;
-        fmin[i] = -INFINITY;
-        lambda[i] = 0.0f;
-        penalty[i] = 0.0f;
-    }
+    // Force constructor already sets proper defaults:
+    // stiffness = INFINITY (hard constraint)
+    // fmin = -INFINITY, fmax = INFINITY
+    // lambda = 0, penalty = 0
+    //
+    // The actual bounds for contact (fmin=0 for normal, friction cone)
+    // are set dynamically in computeConstraint() based on the current forces
 }
 
 bool Manifold::initialize()
@@ -50,13 +48,13 @@ bool Manifold::initialize()
     friction = std::sqrt(bodyA->friction * bodyB->friction);
 
     // 2. Backup previous frame's warm-start data
-    Contact oldContacts[2];
+    Contact oldContacts[4];
     float oldPenalty[MAX_ROWS];
     float oldLambda[MAX_ROWS];
-    bool oldStick[2];
+    bool oldStick[4];
     int oldNumContacts = numContacts;
 
-    for (int i = 0; i < 2; ++i)
+    for (int i = 0; i < 4; ++i)
     {
         oldContacts[i] = contacts[i];
         oldStick[i] = contacts[i].stick;
@@ -74,7 +72,7 @@ bool Manifold::initialize()
     // 4. Warm-start: Match new contacts to old ones based on feature IDs
     for (int i = 0; i < numContacts; i++)
     {
-        int base = i * 3;  // 3 rows per contact
+        int base = i * 3; // 3 rows per contact
 
         // Default to zero
         penalty[base + 0] = penalty[base + 1] = penalty[base + 2] = 0.0f;
@@ -144,34 +142,47 @@ bool Manifold::initialize()
 
 void Manifold::computeConstraint(float alpha)
 {
+    // Paper Section 3.6 (Eq. 18): α prevents explosive error correction for PERSISTING contacts
+    // For NEW contacts (no warm-started lambda), we need full penetration response (α=0)
+    // For PERSISTING contacts, use α=0.95 to gradually correct accumulated error
+    const float persistAlpha = 0.95f; // Paper: α = 0.95 for persisting contacts
+
     for (int i = 0; i < numContacts; i++)
     {
-        int base = i * 3;  // 3 rows per contact (Paper Eq. 15)
+        int base = i * 3; // 3 rows per contact (Paper Eq. 15)
+
+        // Determine if this is a new or persisting contact based on warm-started lambda
+        // If lambda > 0 or penalty > PENALTY_MIN, contact persisted and has accumulated impulse
+        bool isNewContact = (std::abs(lambda[base + 0]) < 1e-6f) && (penalty[base + 0] <= PENALTY_MIN + 1e-6f);
+        float contactAlpha = isNewContact ? 0.0f : persistAlpha;
 
         // Retrieve 6DOF displacement vectors (Linear + Angular) from Initial Pose
         Vector6f dpA = bodyA->pose.getDelta(bodyA->initial);
         Vector6f dpB = bodyB->pose.getDelta(bodyB->initial);
 
         // --- 1. Normal Constraint (Index base + 0) ---
-        // C = C0 + J * dx
-        // C0.x is the penetration depth calculated in collide()
-        float C_normal = contacts[i].C0.x() * (1.0f - alpha);
+        // C = C0 * (1 - α) + J * Δx  (Paper Eq. 18)
+        // New contacts: α=0, full C0 used for immediate response
+        // Persisting: α=0.95, only 5% of accumulated error corrected per frame
+        float C_normal = contacts[i].C0.x() * (1.0f - contactAlpha);
         C_normal += contacts[i].JAn.dot(dpA) + contacts[i].JBn.dot(dpB);
         C[base + 0] = C_normal;
 
         // --- 2. Friction Constraint Tangent u (Index base + 1) ---
-        float C_friction_u = contacts[i].C0.y() * (1.0f - alpha);
+        float C_friction_u = contacts[i].C0.y() * (1.0f - contactAlpha);
         C_friction_u += contacts[i].JAt.dot(dpA) + contacts[i].JBt.dot(dpB);
         C[base + 1] = C_friction_u;
 
         // --- 3. Friction Constraint Tangent v (Index base + 2) ---
-        float C_friction_v = contacts[i].C0.z() * (1.0f - alpha);
+        float C_friction_v = contacts[i].C0.z() * (1.0f - contactAlpha);
         C_friction_v += contacts[i].JAb.dot(dpA) + contacts[i].JBb.dot(dpB);
         C[base + 2] = C_friction_v;
 
         // --- 4. Update Friction Limits (Coulomb Cone) ---
-        // Paper: ||λ_tb|| ≤ μ * λ_n, approximated by bounding each component
-        float normalImpulse = std::abs(lambda[base + 0]);
+        // Paper Section 3.3: ||λ_tb^+|| ≤ μ * λ_n^+
+        // Use λ^+ = k*C + λ (the force that will be applied this iteration)
+        float lambdaPlus_n = penalty[base + 0] * C[base + 0] + lambda[base + 0];
+        float normalImpulse = std::max(0.0f, lambdaPlus_n); // Normal can only push
         float frictionBound = normalImpulse * friction;
 
         // Apply limits to the Normal Row (only pushes, never pulls)
@@ -199,7 +210,7 @@ void Manifold::computeDerivatives(Rigid *body)
     // Populate the flattened 'J' array used by the Solver main loop
     for (int i = 0; i < numContacts; i++)
     {
-        int base = i * 3;  // 3 rows per contact
+        int base = i * 3; // 3 rows per contact
 
         if (body == bodyA)
         {
@@ -216,22 +227,103 @@ void Manifold::computeDerivatives(Rigid *body)
     }
 }
 
+// Helper to get face vertices for a box
+static void getBoxFaceVertices(const Box *box, int axisIdx, bool positiveFace, Vector3f outVerts[4])
+{
+    Vector3f h = box->size * 0.5f;
+    Matrix3f R = box->pose.orientation.toRotationMatrix();
+    Vector3f p = box->pose.position;
+
+    float sign = positiveFace ? 1.0f : -1.0f;
+    float s[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}; // CCW winding
+
+    for (int i = 0; i < 4; ++i)
+    {
+        Vector3f v;
+        if (axisIdx == 0) // X-Face
+            v = Vector3f(h.x() * sign, h.y() * s[i][0], h.z() * s[i][1]);
+        else if (axisIdx == 1) // Y-Face
+            v = Vector3f(h.x() * s[i][0], h.y() * sign, h.z() * s[i][1]);
+        else // Z-Face
+            v = Vector3f(h.x() * s[i][0], h.y() * s[i][1], h.z() * sign);
+
+        outVerts[i] = p + R * v;
+    }
+}
+
 void Manifold::draw() const
 {
     if (!SHOW_CONTACTS)
         return;
 
     // Colors for different contact types
-    Vector3f colorFaceA(1.0f, 0.5f, 0.0f);  // Orange - Face of body A
-    Vector3f colorFaceB(0.0f, 1.0f, 1.0f);  // Cyan - Face of body B
-    Vector3f colorEdge(1.0f, 0.0f, 1.0f);   // Magenta - Edge-edge
+    Vector3f colorFaceA(1.0f, 0.5f, 0.0f);    // Orange - Face of body A (reference)
+    Vector3f colorFaceB(0.0f, 1.0f, 1.0f);    // Cyan - Face of body B (reference)
+    Vector3f colorEdge(1.0f, 0.0f, 1.0f);     // Magenta - Edge-edge
+    Vector3f colorIncident(1.0f, 1.0f, 0.0f); // Yellow - Incident face
 
     std::vector<LineVertex> points;
-    std::vector<LineVertex> normals;
+    std::vector<LineVertex> lines;
     points.reserve(numContacts * 2);
-    normals.reserve(numContacts * 2);
+    lines.reserve(numContacts * 10);
 
-    float normalLength = 0.5f; // Length of normal visualization
+    float normalLength = 0.5f;
+
+    // Draw the reference face (only once, from first contact)
+    if (numContacts > 0 && contacts[0].type != CONTACT_EDGE)
+    {
+        bool isFaceA = (contacts[0].type == CONTACT_FACE_A);
+        Box *refBody = static_cast<Box *>(isFaceA ? bodyA : bodyB);
+        Box *incBody = static_cast<Box *>(isFaceA ? bodyB : bodyA);
+        int refAxisIdx = contacts[0].axisIndex % 3;
+
+        // Determine if it's the positive or negative face
+        // The normal points from A to B, so for FaceA reference, the contact face
+        // is the one facing toward B (positive if normal is positive direction)
+        Vector3f refNormal = contacts[0].normal;
+        if (!isFaceA)
+            refNormal = -refNormal; // For FaceB, normal points B->A, so flip to get B's outward normal
+
+        Vector3f localRefNormal = refBody->pose.orientation.toRotationMatrix().transpose() * refNormal;
+        bool positiveFace = (localRefNormal(refAxisIdx) > 0);
+
+        Vector3f refColor = isFaceA ? colorFaceA : colorFaceB;
+
+        // Draw reference face outline
+        Vector3f refVerts[4];
+        getBoxFaceVertices(refBody, refAxisIdx, positiveFace, refVerts);
+
+        for (int j = 0; j < 4; ++j)
+        {
+            lines.push_back({refVerts[j], refColor});
+            lines.push_back({refVerts[(j + 1) % 4], refColor});
+        }
+        // Draw diagonal for visibility
+        lines.push_back({refVerts[0], refColor});
+        lines.push_back({refVerts[2], refColor});
+
+        // Draw incident face (the face of the other body being clipped)
+        // Find which face of incBody is most anti-parallel to refNormal
+        Vector3f incLocalNormal = incBody->pose.orientation.toRotationMatrix().transpose() * (-refNormal);
+        int incAxisIdx = 0;
+        if (std::abs(incLocalNormal.y()) > std::abs(incLocalNormal.x()))
+            incAxisIdx = 1;
+        if (std::abs(incLocalNormal.z()) > std::abs(incLocalNormal(incAxisIdx)))
+            incAxisIdx = 2;
+        bool incPositiveFace = (incLocalNormal(incAxisIdx) > 0);
+
+        Vector3f incVerts[4];
+        getBoxFaceVertices(incBody, incAxisIdx, incPositiveFace, incVerts);
+
+        for (int j = 0; j < 4; ++j)
+        {
+            lines.push_back({incVerts[j], colorIncident});
+            lines.push_back({incVerts[(j + 1) % 4], colorIncident});
+        }
+        // Draw diagonal for visibility
+        lines.push_back({incVerts[0], colorIncident});
+        lines.push_back({incVerts[2], colorIncident});
+    }
 
     for (int i = 0; i < numContacts; i++)
     {
@@ -249,13 +341,13 @@ void Manifold::draw() const
             color = colorEdge;
             break;
         default:
-            color = Vector3f(1.0f, 1.0f, 1.0f); // White for unknown
+            color = Vector3f(1.0f, 1.0f, 1.0f);
         }
 
         // Visualize the contact points in World Space
         Vector3f pA = bodyA->pose.position + contacts[i].rA;
         Vector3f pB = bodyB->pose.position + contacts[i].rB;
-        Vector3f contactPt = (pA + pB) * 0.5f; // Average point
+        Vector3f contactPt = (pA + pB) * 0.5f;
 
         // Draw points on both bodies
         points.push_back({pA, color});
@@ -263,33 +355,10 @@ void Manifold::draw() const
 
         // Draw contact normal (white line from contact point)
         Vector3f normalEnd = contactPt + contacts[i].normal * normalLength;
-        normals.push_back({contactPt, Vector3f(1.0f, 1.0f, 1.0f)});
-        normals.push_back({normalEnd, Vector3f(1.0f, 1.0f, 1.0f)});
-
-        // Draw axis indicator (colored by axis: X=red, Y=green, Z=blue)
-        // For face contacts, show which axis
-        int axis = contacts[i].axisIndex % 3; // 0=X, 1=Y, 2=Z
-        Vector3f axisColor;
-        switch (axis)
-        {
-        case 0:
-            axisColor = Vector3f(1, 0, 0);
-            break; // X = Red
-        case 1:
-            axisColor = Vector3f(0, 1, 0);
-            break; // Y = Green
-        case 2:
-            axisColor = Vector3f(0, 0, 1);
-            break; // Z = Blue
-        }
-
-        // Small offset line showing which axis
-        Vector3f axisDir = Vector3f::Zero();
-        axisDir(axis) = normalLength * 0.5f;
-        normals.push_back({contactPt, axisColor});
-        normals.push_back({contactPt + axisDir, axisColor});
+        lines.push_back({contactPt, Vector3f(1.0f, 1.0f, 1.0f)});
+        lines.push_back({normalEnd, Vector3f(1.0f, 1.0f, 1.0f)});
     }
 
     g_Renderer->drawPoints(points, 8.0f);
-    g_Renderer->drawLines(normals, 2.0f);
+    g_Renderer->drawLines(lines, 3.0f);
 }

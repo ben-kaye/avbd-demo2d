@@ -47,7 +47,7 @@ static void sceneGround(Solver *solver)
 static void sceneBoxDrop(Solver *solver)
 {
     solver->clear();
-    new Box(solver, {100, 1, 100}, 0.0f, 0.5f, {0, -0.5f, 0});
+    new Box(solver, {100, 3, 100}, 0.0f, 0.5f, {0, -1.5f, 0});
     new Box(solver, {1, 1, 1}, 1.0f, 0.5f, {0, 0.6f, 0});
 }
 
@@ -343,7 +343,7 @@ static void sceneFracture(Solver *solver)
 static void sceneCards(Solver *solver)
 {
     solver->clear();
-    new Box(solver, {80.0f, 1.0f, 80.0f}, 0.0f, 0.7f, {0.0f, -2.0f, 0.0f});
+    new Box(solver, {80.0f, 1.0f, 80.0f}, 0.0f, 0.7f, {0.0f, -1.0f, 0.0f});
 
     float cardHeight = 0.2f * 4.0f; // Taller for visibility
     float cardThickness = 0.02f * 4.0f;

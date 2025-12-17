@@ -38,8 +38,6 @@ Rigid::Rigid(Solver *solver, float density, float friction, Vector3f position, V
     mass = 0.0f;
     invMass = 0.0f;
     inertiaTensor.setZero();
-    invInertiaTensor.setZero();
-    invInertiaWorld.setZero();
     radius = 0.0f;
 }
 Rigid::~Rigid()
@@ -64,15 +62,6 @@ bool Rigid::constrainedTo(Rigid *other) const
             return true;
     }
     return false;
-}
-
-void Rigid::updateInertia()
-{
-    // Transform local inertia tensor to world space
-    // I_world = R * I_local * R^T
-    Matrix3f R = pose.orientation.toRotationMatrix();
-    intertiaWorld = R * inertiaTensor * R.transpose();
-    invInertiaWorld = R * invInertiaTensor * R.transpose();
 }
 
 void Rigid::draw()
@@ -170,8 +159,6 @@ Box::Box(Solver *solver, Vector3f size, float density, float friction, Vector3f 
         inertiaTensor(0, 0) = (1.0f / 12.0f) * mass * (y2 + z2);
         inertiaTensor(1, 1) = (1.0f / 12.0f) * mass * (x2 + z2);
         inertiaTensor(2, 2) = (1.0f / 12.0f) * mass * (x2 + y2);
-
-        invInertiaTensor = inertiaTensor.inverse();
     }
     else
     {
@@ -179,11 +166,7 @@ Box::Box(Solver *solver, Vector3f size, float density, float friction, Vector3f 
         invMass = 0.0f;
         radius = (size * 0.5f).norm();
         inertiaTensor.setZero();
-        invInertiaTensor.setZero();
     }
-
-    // Initialize cached world inertia
-    invInertiaWorld = invInertiaTensor;
 
     // 2. Generate Collision Mesh (8 Corners)
     Vector3f half = size * 0.5f;
