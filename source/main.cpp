@@ -299,7 +299,7 @@ void input()
         (touchOnly && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)))
     {
         if (!io.WantCaptureMouse)
-            new Rigid(solver, boxSize, boxDensity, boxFriction, worldPos, boxVelocity);
+            new Box(solver, boxSize, boxDensity, boxFriction, worldPos, boxVelocity);
     }
 }
 
@@ -478,8 +478,8 @@ int main(int argc, char *argv[])
 #endif
 
     // Initial Scene Setup
-    Rigid *ground = new Rigid(solver, Vector3f(40, 1, 40), 0.0f, 1.0f, Vector3f(0, -0.5f, 0), Vector3f::Zero()); // Larger ground plane
-    Rigid *cube = new Rigid(solver, Vector3f(1, 1, 1), 1.0f, 0.5f, Vector3f(0, 5, 0), Vector3f::Zero());
+    Box *ground = new Box(solver, Vector3f(40, 1, 40), 0.0f, 1.0f, Vector3f(0, -0.5f, 0), Vector3f::Zero()); // Larger ground plane
+    Box *cube = new Box(solver, Vector3f(1, 1, 1), 1.0f, 0.5f, Vector3f(0, 5, 0), Vector3f::Zero());
 
     // Rotate cube 60 degrees around Y axis
     float angle = 60.0f * PI / 180.0f; // 60 degrees in radians

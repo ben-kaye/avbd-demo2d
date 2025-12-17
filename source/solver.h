@@ -25,6 +25,7 @@
 
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
+#include <vector> // Added for generic mesh data
 
 using namespace Eigen;
 
@@ -43,6 +44,7 @@ struct Force;
 struct Manifold;
 struct Solver;
 struct Pose;
+
 struct Pose
 {
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
@@ -88,7 +90,7 @@ struct Pose
 };
 
 // ----------------------------------------------------------------------------
-// RIGID BODY
+// RIGID BODY (Base Class)
 // ----------------------------------------------------------------------------
 struct Rigid
 {
@@ -98,8 +100,8 @@ struct Rigid
     Force *forces;
     Rigid *next;
 
-    Vector3f size;  // Dimensions
-    float radius;   // Bounding radius
+    // Dimensions removed from here, specific shapes handle their own "size"
+    float radius;   // Bounding radius for broadphase
     float friction; // Coefficient of friction
 
     // State
@@ -114,15 +116,27 @@ struct Rigid
     float mass;
     float invMass;
     Matrix3f inertiaTensor;    // Local inertia tensor
+    Matrix3f intertiaWorld;     // Cached world inertia
     Matrix3f invInertiaTensor; // Local inverse inertia
     Matrix3f invInertiaWorld;  // Cached world inverse inertia
 
-    // Constructor updated to use Eigen types
-    Rigid(Solver *solver, Vector3f size, float density, float friction, Vector3f position, Vector3f linearVel = Vector3f::Zero());
-    ~Rigid();
+    // Generic Collision Mesh Data (Convex Hull)
+    // Vertices are stored in Local Space
+    std::vector<Vector3f> meshVertices;
+    // Faces store indices into meshVertices. Supports arbitrary polygon counts.
+    std::vector<std::vector<int>> meshFaces;
+
+    // Constructor updated: generic Rigid doesn't know about "size"
+    Rigid(Solver *solver, float density, float friction, Vector3f position, Vector3f linearVel = Vector3f::Zero());
+    virtual ~Rigid(); // Virtual destructor for inheritance
 
     bool constrainedTo(Rigid *other) const;
-    void draw();
+
+    // Virtual draw to allow subclasses to override or use generic mesh drawing
+    virtual void draw();
+
+    // Updates the World Inertia Tensor (call after integration)
+    void updateInertia();
 
     // Helper: Get linear velocity at a specific world point (v + w x r)
     Vector3f getVelocityAtPoint(const Vector3f &worldPoint) const
@@ -131,6 +145,20 @@ struct Rigid
         return velocity.head<3>() + velocity.tail<3>().cross(r);
     }
 };
+
+// ----------------------------------------------------------------------------
+// BOX (Subclass)
+// ----------------------------------------------------------------------------
+struct Box : public Rigid
+{
+    Vector3f size; // Dimensions of the box
+
+    Box(Solver *solver, Vector3f size, float density, float friction, Vector3f position, Vector3f linearVel = Vector3f::Zero());
+};
+
+// ----------------------------------------------------------------------------
+// FORCES & CONSTRAINTS
+// ----------------------------------------------------------------------------
 
 struct Force
 {
@@ -255,9 +283,9 @@ struct Manifold : Force
         Vector3f normal; // World space normal
 
         // Precomputed Jacobian parts (Spatial Vectors)
-        Vector6f JAn, JBn;   // Normal direction Jacobians
-        Vector6f JAt, JBt;   // Tangent direction 1 (u) Jacobians
-        Vector6f JAb, JBb;   // Tangent direction 2 (v) Jacobians (Paper Eq. 15)
+        Vector6f JAn, JBn; // Normal direction Jacobians
+        Vector6f JAt, JBt; // Tangent direction 1 (u) Jacobians
+        Vector6f JAb, JBb; // Tangent direction 2 (v) Jacobians (Paper Eq. 15)
 
         Vector3f C0;
         bool stick;
@@ -269,7 +297,7 @@ struct Manifold : Force
 
     Manifold(Solver *solver, Rigid *bodyA, Rigid *bodyB);
 
-    int rows() const override { return numContacts * 3; }  // Normal + 2 tangents per contact (Paper Eq. 15)
+    int rows() const override { return numContacts * 3; } // Normal + 2 tangents per contact (Paper Eq. 15)
     bool initialize() override;
     void computeConstraint(float alpha) override;
     void computeDerivatives(Rigid *body) override;

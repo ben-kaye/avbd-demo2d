@@ -234,14 +234,16 @@ static int clipPolygonToPlane(const ClipVertex *inVertices, int inCount, ClipVer
 
 int Manifold::collide(Rigid *bodyA, Rigid *bodyB, Contact *contacts)
 {
-	//
+	// Cast to Box* to access size member (OBB collision only works with boxes)
+	Box *boxA = static_cast<Box *>(bodyA);
+	Box *boxB = static_cast<Box *>(bodyB);
 
 	Vector3f pA = bodyA->pose.position;
 	Vector3f pB = bodyB->pose.position;
 	Matrix3f RA = bodyA->pose.orientation.toRotationMatrix();
 	Matrix3f RB = bodyB->pose.orientation.toRotationMatrix();
-	Vector3f hA = bodyA->size * 0.5f;
-	Vector3f hB = bodyB->size * 0.5f;
+	Vector3f hA = boxA->size * 0.5f;
+	Vector3f hB = boxB->size * 0.5f;
 
 	float minPen = INFINITY;
 	int bestAxis = -1;
@@ -426,7 +428,7 @@ int Manifold::collide(Rigid *bodyA, Rigid *bodyB, Contact *contacts)
 		// Normal points A->B. Support A is in direction Normal.
 		// Support B is in direction -Normal.
 
-		auto getEdge = [&](Rigid *body, int axisIdx, Vector3f dir, Vector3f &p1, Vector3f &p2)
+		auto getEdge = [&](Box *body, int axisIdx, Vector3f dir, Vector3f &p1, Vector3f &p2)
 		{
 			Matrix3f R = body->pose.orientation.toRotationMatrix();
 			Vector3f h = body->size * 0.5f;
@@ -455,8 +457,8 @@ int Manifold::collide(Rigid *bodyA, Rigid *bodyB, Contact *contacts)
 		};
 
 		Vector3f p1A, p2A, p1B, p2B;
-		getEdge(bodyA, axisA, normal, p1A, p2A);
-		getEdge(bodyB, axisB, -normal, p1B, p2B);
+		getEdge(boxA, axisA, normal, p1A, p2A);
+		getEdge(boxB, axisB, -normal, p1B, p2B);
 
 		Vector3f cA, cB;
 		closestPtSegmentSegment(p1A, p2A, p1B, p2B, cA, cB);

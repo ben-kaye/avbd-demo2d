@@ -48,12 +48,25 @@ Rigid *Solver::pick(Vector2f at, Vector2f &local)
         // Transform world point to local space: R^T * (P_world - P_body)
         Vector3f local3D = body->pose.orientation.conjugate() * (worldPoint - body->pose.position);
 
-        // Check AABB
-        if (local3D.x() >= -body->size.x() * 0.5f && local3D.x() <= body->size.x() * 0.5f &&
-            local3D.y() >= -body->size.y() * 0.5f && local3D.y() <= body->size.y() * 0.5f)
+        // Check AABB if it is a Box
+        if (Box *box = dynamic_cast<Box *>(body))
         {
-            local = Vector2f(local3D.x(), local3D.y());
-            return body;
+            if (local3D.x() >= -box->size.x() * 0.5f && local3D.x() <= box->size.x() * 0.5f &&
+                local3D.y() >= -box->size.y() * 0.5f && local3D.y() <= box->size.y() * 0.5f)
+            {
+                local = Vector2f(local3D.x(), local3D.y());
+                return body;
+            }
+        }
+        else
+        {
+            // Fallback for generic bodies: Simple bounding radius check
+            // (Since we don't have GJK point-test for generic convex hull implemented here)
+            if (local3D.squaredNorm() <= body->radius * body->radius)
+            {
+                local = Vector2f(local3D.x(), local3D.y());
+                return body;
+            }
         }
     }
     return nullptr;
@@ -81,9 +94,9 @@ void Solver::defaultParams()
     dt = 1.0f / 60.0f;
     gravity = -10.0f;
     iterations = 10;
-    beta = 10.0f;     // Paper uses β = 10 for all examples (Section 4, Table 2)
-    alpha = 0.95f;    // Paper uses α = 0.95 (Section 3.6)
-    gamma = 0.99f;    // Paper uses γ = 0.99 (Section 3.7)
+    beta = 10.0f;  // Paper uses β = 10 for all examples (Section 4, Table 2)
+    alpha = 0.95f; // Paper uses α = 0.95 (Section 3.6)
+    gamma = 0.99f; // Paper uses γ = 0.99 (Section 3.7)
     postStabilize = true;
 }
 
@@ -172,9 +185,8 @@ void Solver::step()
         // Initialize current pose to the predicted inertial pose
         body->pose = body->inertial;
 
-        // Update cached World Inverse Inertia: J * M^-1 * J^T
-        Matrix3f R = body->pose.orientation.toRotationMatrix();
-        body->invInertiaWorld = R * body->invInertiaTensor * R.transpose();
+        // Update cached World Inverse Inertia
+        body->updateInertia();
     }
 
     // --------------------------------------------------------
@@ -208,7 +220,6 @@ void Solver::step()
             Eigen::Matrix<float, 6, 6> lhs = M_tilde;
 
             // RHS = M_tilde * (P_inertial - P_current)
-            // Note: We use body->inertial here directly
             Vector6f delta = body->inertial.getDelta(body->pose);
             Vector6f rhs = M_tilde * delta;
 
@@ -276,7 +287,6 @@ void Solver::step()
                 if (body->mass > 0)
                 {
                     // V = (P_current - P_initial) / dt
-                    // Note: We use body->initial here directly
                     body->velocity = body->pose.getDelta(body->initial) / dt;
                 }
             }

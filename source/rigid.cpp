@@ -13,12 +13,11 @@
 #include <iostream>
 
 // ----------------------------------------------------------------------------
-// RIGID BODY IMPLEMENTATION
+// RIGID BODY (BASE) IMPLEMENTATION
 // ----------------------------------------------------------------------------
 
-Rigid::Rigid(Solver *solver, Vector3f size, float density, float friction, Vector3f position, Vector3f linearVel)
-    : solver(solver), forces(nullptr), next(nullptr),
-      size(size), friction(friction)
+Rigid::Rigid(Solver *solver, float density, float friction, Vector3f position, Vector3f linearVel)
+    : solver(solver), forces(nullptr), next(nullptr), friction(friction)
 {
     // 1. Initialize Poses (Current, Initial, Inertial)
     pose = Pose(position, Quaternionf::Identity());
@@ -34,7 +33,110 @@ Rigid::Rigid(Solver *solver, Vector3f size, float density, float friction, Vecto
     next = solver->bodies;
     solver->bodies = this;
 
-    // 4. Compute Mass and Inertia Properties
+    // 4. Default Mass/Inertia (Subclasses must override these if non-zero)
+    mass = 0.0f;
+    invMass = 0.0f;
+    inertiaTensor.setZero();
+    invInertiaTensor.setZero();
+    invInertiaWorld.setZero();
+    radius = 0.0f;
+}
+Rigid::~Rigid()
+{
+    // Remove from linked list
+    Rigid **p = &solver->bodies;
+
+    // Safety check to avoid crashing if list is empty or body not found
+    while (*p && *p != this)
+        p = &(*p)->next;
+
+    if (*p)
+        *p = next;
+}
+
+bool Rigid::constrainedTo(Rigid *other) const
+{
+    // Check if this body is constrained to the other body via any force type
+    for (Force *f = forces; f != nullptr; f = f->next)
+    {
+        if ((f->bodyA == this && f->bodyB == other) || (f->bodyA == other && f->bodyB == this))
+            return true;
+    }
+    return false;
+}
+
+void Rigid::draw()
+{
+    if (meshVertices.empty())
+        return;
+
+    Matrix3f R = pose.orientation.toRotationMatrix();
+    Vector3f p = pose.position;
+
+    // ------------------------------------------------------------------
+    // Generic Convex Hull Drawing
+    // ------------------------------------------------------------------
+
+    // 1. Draw Solid Faces
+    glColor3f(0.6f, 0.6f, 0.6f); // Grey
+
+    for (const auto &faceIndices : meshFaces)
+    {
+        if (faceIndices.size() < 3)
+            continue;
+
+        glBegin(GL_POLYGON);
+
+        // Calculate Face Normal Dynamically: (v1 - v0) x (v2 - v0)
+        // This ensures correct lighting for any generic hull shape
+        Vector3f v0 = meshVertices[faceIndices[0]];
+        Vector3f v1 = meshVertices[faceIndices[1]];
+        Vector3f v2 = meshVertices[faceIndices[2]];
+
+        Vector3f normalLocal = (v1 - v0).cross(v2 - v0).normalized();
+        Vector3f normalWorld = R * normalLocal;
+
+        glNormal3f(normalWorld.x(), normalWorld.y(), normalWorld.z());
+
+        for (int idx : faceIndices)
+        {
+            Vector3f vLocal = meshVertices[idx];
+            Vector3f vWorld = p + R * vLocal;
+            glVertex3f(vWorld.x(), vWorld.y(), vWorld.z());
+        }
+        glEnd();
+    }
+
+    // 2. Draw Wireframe Edges
+    glColor3f(0.0f, 0.0f, 0.0f); // Black
+    glBegin(GL_LINES);
+
+    for (const auto &faceIndices : meshFaces)
+    {
+        size_t n = faceIndices.size();
+        for (size_t i = 0; i < n; ++i)
+        {
+            int idxA = faceIndices[i];
+            int idxB = faceIndices[(i + 1) % n]; // Loop back to start
+
+            Vector3f wa = p + R * meshVertices[idxA];
+            Vector3f wb = p + R * meshVertices[idxB];
+
+            glVertex3f(wa.x(), wa.y(), wa.z());
+            glVertex3f(wb.x(), wb.y(), wb.z());
+        }
+    }
+    glEnd();
+}
+
+// ----------------------------------------------------------------------------
+// BOX IMPLEMENTATION
+// ----------------------------------------------------------------------------
+
+Box::Box(Solver *solver, Vector3f size, float density, float friction, Vector3f position, Vector3f linearVel)
+    : Rigid(solver, density, friction, position, linearVel), size(size)
+{
+    // 1. Compute Mass and Inertia Properties
     float volume = size.x() * size.y() * size.z();
     mass = volume * density;
 
@@ -65,113 +167,31 @@ Rigid::Rigid(Solver *solver, Vector3f size, float density, float friction, Vecto
         invInertiaTensor.setZero();
     }
 
-    // Initialize cached world inertia (Identity rotation initially)
+    // Initialize cached world inertia
     invInertiaWorld = invInertiaTensor;
-}
 
-Rigid::~Rigid()
-{
-    // Remove from linked list
-    Rigid **p = &solver->bodies;
-
-    // Safety check to avoid crashing if list is empty or body not found
-    while (*p && *p != this)
-        p = &(*p)->next;
-
-    if (*p)
-        *p = next;
-}
-
-bool Rigid::constrainedTo(Rigid *other) const
-{
-    // Check if this body is constrained to the other body via any force type
-    for (Force *f = forces; f != nullptr; f = f->next)
-    {
-        if ((f->bodyA == this && f->bodyB == other) || (f->bodyA == other && f->bodyB == this))
-            return true;
-    }
-    return false;
-}
-
-void Rigid::draw()
-{
-    // Transform local box corners to world space
+    // 2. Generate Collision Mesh (8 Corners)
     Vector3f half = size * 0.5f;
-    Matrix3f R = pose.orientation.toRotationMatrix();
-    Vector3f p = pose.position;
 
-    // 8 corners of the box
-    Vector3f verts[8] = {
-        p + R * Vector3f(-half.x(), -half.y(), -half.z()), // 0
-        p + R * Vector3f(half.x(), -half.y(), -half.z()),  // 1
-        p + R * Vector3f(half.x(), half.y(), -half.z()),   // 2
-        p + R * Vector3f(-half.x(), half.y(), -half.z()),  // 3
-        p + R * Vector3f(-half.x(), -half.y(), half.z()),  // 4
-        p + R * Vector3f(half.x(), -half.y(), half.z()),   // 5
-        p + R * Vector3f(half.x(), half.y(), half.z()),    // 6
-        p + R * Vector3f(-half.x(), half.y(), half.z())    // 7
+    meshVertices = {
+        Vector3f(-half.x(), -half.y(), -half.z()), // 0
+        Vector3f(half.x(), -half.y(), -half.z()),  // 1
+        Vector3f(half.x(), half.y(), -half.z()),   // 2
+        Vector3f(-half.x(), half.y(), -half.z()),  // 3
+        Vector3f(-half.x(), -half.y(), half.z()),  // 4
+        Vector3f(half.x(), -half.y(), half.z()),   // 5
+        Vector3f(half.x(), half.y(), half.z()),    // 6
+        Vector3f(-half.x(), half.y(), half.z())    // 7
     };
 
-// 6 faces defined by indices into verts (CCW winding when viewed from outside)
-    static const int faces[6][4] = {
-        {0, 1, 2, 3}, // -Z face (correct)
-        {4, 7, 6, 5}, // +Z face (reversed)
-        {0, 4, 5, 1}, // -Y face (reversed)
-        {3, 7, 6, 2}, // +Y face (reversed)
-        {0, 3, 7, 4}, // -X face (correct)
-        {1, 5, 6, 2}  // +X face (reversed)
+    // 3. Generate Faces (Counter-Clockwise winding for outside normals)
+    // Order matters for the cross-product in draw() to point outward
+    meshFaces = {
+        {0, 3, 2, 1}, // Back (-Z)
+        {4, 5, 6, 7}, // Front (+Z)
+        {0, 1, 5, 4}, // Bottom (-Y)
+        {3, 7, 6, 2}, // Top (+Y)
+        {0, 4, 7, 3}, // Left (-X)
+        {1, 2, 6, 5}  // Right (+X)
     };
-
-    // Local normals corresponding to the faces array
-    static const Vector3f localNormals[6] = {
-        Vector3f(0.0f, 0.0f, -1.0f), // -Z
-        Vector3f(0.0f, 0.0f, 1.0f),  // +Z
-        Vector3f(0.0f, -1.0f, 0.0f), // -Y
-        Vector3f(0.0f, 1.0f, 0.0f),  // +Y
-        Vector3f(-1.0f, 0.0f, 0.0f), // -X
-        Vector3f(1.0f, 0.0f, 0.0f)   // +X
-    };
-
-    // Draw Solid Faces
-    glColor3f(0.6f, 0.6f, 0.6f); // Grey
-    glBegin(GL_QUADS);
-    for (int i = 0; i < 6; ++i)
-    {
-        // 1. Transform the pre-defined local normal to the world space
-        Vector3f localN = localNormals[i];
-        Vector3f worldN = R * localN;
-
-        // 2. Set the world normal BEFORE drawing the vertices for the quad
-        glNormal3f(worldN.x(), worldN.y(), worldN.z());
-
-        for (int j = 0; j < 4; ++j)
-        {
-            Vector3f v = verts[faces[i][j]];
-            glVertex3f(v.x(), v.y(), v.z());
-        }
-    }
-    glEnd();
-    // Draw Wireframe Edges
-    static const int edges[12][2] = {
-        {0, 1}, {1, 2}, {2, 3}, {3, 0}, // Bottom loop
-        {4, 5},
-        {5, 6},
-        {6, 7},
-        {7, 4}, // Top loop
-        {0, 4},
-        {1, 5},
-        {2, 6},
-        {3, 7} // Vertical connectors
-    };
-
-    glColor3f(0.0f, 0.0f, 0.0f); // Black
-    glBegin(GL_LINES);
-    for (int e = 0; e < 12; ++e)
-    {
-        Vector3f a = verts[edges[e][0]];
-        Vector3f b = verts[edges[e][1]];
-        glVertex3f(a.x(), a.y(), a.z());
-        glVertex3f(b.x(), b.y(), b.z());
-    }
-    glEnd();
 }
