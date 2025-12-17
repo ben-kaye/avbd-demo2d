@@ -10,6 +10,7 @@
  */
 
 #include "solver.h"
+#include "renderer.h"
 #include <iostream>
 
 Spring::Spring(Solver *solver, Rigid *bodyA, Rigid *bodyB, Vector3f rA, Vector3f rB, float stiffness, float rest)
@@ -128,11 +129,9 @@ void Spring::draw() const
     Vector3f v0 = bodyA->pose.position + bodyA->pose.orientation * rA;
     Vector3f v1 = bodyB->pose.position + bodyB->pose.orientation * rB;
 
-    glDisable(GL_LIGHTING);
-    glColor3f(0.0f, 0.0f, 0.75f); // Blue spring
-    glBegin(GL_LINES);
-    glVertex3f(v0.x(), v0.y(), v0.z());
-    glVertex3f(v1.x(), v1.y(), v1.z());
-    glEnd();
-    glEnable(GL_LIGHTING);
+    Vector3f blue(0.0f, 0.0f, 0.75f);
+    std::vector<LineVertex> verts = {
+        {v0, blue},
+        {v1, blue}};
+    g_Renderer->drawLines(verts, 1.0f);
 }

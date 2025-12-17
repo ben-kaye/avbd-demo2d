@@ -10,6 +10,7 @@
  */
 
 #include "solver.h"
+#include "renderer.h"
 #include <iostream>
 
 Joint::Joint(Solver *solver, Rigid *bodyA, Rigid *bodyB, Vector3f rA, Vector3f rB, Vector3f stiffness, float fracture)
@@ -132,15 +133,9 @@ void Joint::draw() const
     Vector3f v0 = bodyA ? (bodyA->pose.position + bodyA->pose.orientation * rA) : rA;
     Vector3f v1 = bodyB ? (bodyB->pose.position + bodyB->pose.orientation * rB) : rB;
 
-    glDisable(GL_LIGHTING);
-    glColor3f(0.0f, 0.8f, 0.0f); // Green for joints
-    glLineWidth(2.0f);
-
-    glBegin(GL_LINES);
-    glVertex3f(v0.x(), v0.y(), v0.z());
-    glVertex3f(v1.x(), v1.y(), v1.z());
-    glEnd();
-
-    glLineWidth(1.0f);
-    glEnable(GL_LIGHTING);
+    Vector3f green(0.0f, 0.8f, 0.0f);
+    std::vector<LineVertex> verts = {
+        {v0, green},
+        {v1, green}};
+    g_Renderer->drawLines(verts, 2.0f);
 }

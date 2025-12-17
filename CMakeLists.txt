@@ -52,20 +52,18 @@ target_link_libraries(${PROJECT_NAME} PRIVATE SDL2::SDL2 SDL2::SDL2main ${IMGUI_
 
 # Handle linking and include paths for OpenGL based on platform
 if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -s USE_SDL=2 -s USE_WEBGL2=1 -s ALLOW_MEMORY_GROWTH=1 -s SINGLE_FILE=1 -s LEGACY_GL_EMULATION=1 --shell-file ../source/shell.html")
+    # Use WebGL2 (ES 3.0) - remove LEGACY_GL_EMULATION for modern GL
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -s USE_SDL=2 -s USE_WEBGL2=1 -s ALLOW_MEMORY_GROWTH=1 -s SINGLE_FILE=1 --shell-file ../source/shell.html")
     set(CMAKE_EXECUTABLE_SUFFIX ".html")
 elseif(APPLE)
-    # 1. Link the OpenGL framework explicitly on macOS
+    # macOS: Link OpenGL framework (supports up to GL 4.1 core profile natively)
     target_link_libraries(${PROJECT_NAME} PRIVATE "-framework OpenGL")
-
-    # 2. Add the specific macOS header path for IntelliSense
-    target_include_directories(${PROJECT_NAME} PRIVATE 
-        "/System/Library/Frameworks/OpenGL.framework/Headers"
-    )
+    target_compile_definitions(${PROJECT_NAME} PRIVATE GL_SILENCE_DEPRECATION)
 else()
-    # Find and Link OpenGL for Linux/Windows
+    # Linux/Windows: Need GLEW for modern OpenGL function loading
     find_package(OpenGL REQUIRED)
-    target_link_libraries(${PROJECT_NAME} PRIVATE OpenGL::GL)
+    find_package(GLEW REQUIRED)
+    target_link_libraries(${PROJECT_NAME} PRIVATE OpenGL::GL GLEW::GLEW)
 endif()
 
 # Copy SDL2.dll to the output folder on Windows

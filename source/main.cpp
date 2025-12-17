@@ -14,6 +14,8 @@
 #include <assert.h>
 #include <map>
 #include <cmath>
+#include <iostream>
+#include <vector>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -21,13 +23,8 @@
 #include <windows.h>
 #endif
 
-#ifdef TARGET_OS_MAC
-#include <OpenGL/GL.h>
-#else
-#include <GL/gl.h>
-#endif
-
 #include <SDL2/SDL.h>
+#include "renderer.h"
 #include <imgui.h>
 #include <backends/imgui_impl_sdl2.h>
 #include <backends/imgui_impl_opengl3.h>
@@ -333,96 +330,33 @@ void mainLoop()
         // ... (Touch logic remains same as previous provided version) ...
     }
 
-    // Setup GL
+    // Setup Renderer
     int w, h;
     SDL_GetWindowSize(Window, &w, &h);
 
-    glViewport(0, 0, w, h);
-    glClearColor(0.2f, 0.22f, 0.25f, 1.0f); // Nicer dark background
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    g_Renderer->beginFrame(w, h);
 
-    glEnable(GL_DEPTH_TEST);
-    glEnable(GL_CULL_FACE);
-    glEnable(GL_LIGHTING);
-    glEnable(GL_LIGHT0);
-    glEnable(GL_COLOR_MATERIAL);
-
-    // Lighting
-    GLfloat lightPos[] = {10.0f, 50.0f, 30.0f, 1.0f};
-    GLfloat lightAmb[] = {0.2f, 0.2f, 0.2f, 1.0f};
-    GLfloat lightDiff[] = {1.0f, 1.0f, 1.0f, 1.0f};
-    glLightfv(GL_LIGHT0, GL_POSITION, lightPos);
-    glLightfv(GL_LIGHT0, GL_AMBIENT, lightAmb);
-    glLightfv(GL_LIGHT0, GL_DIFFUSE, lightDiff);
-
-    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL); // <-- ADD THIS LINE
-
-    // Projection
-    glMatrixMode(GL_PROJECTION);
-    glLoadIdentity();
-    float aspect = (float)w / (float)h;
-    float zNear = 0.5f;
-    float zFar = 1000.0f;
-    float top = zNear * tanf(fov * 0.5f * (PI / 180.0f));
-    float bottom = -top;
-    float right = top * aspect;
-    float left = -right;
-    glFrustum(left, right, bottom, top, zNear, zFar);
-
-    // View Matrix
-    glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity();
-
-    // Calculate Camera Matrix
+    // Camera setup
     Vector3f eye, f, r, u;
     getCameraBasis(eye, f, r, u);
+    g_Renderer->setCamera(eye, camTarget, u);
+    g_Renderer->setProjection(fov, (float)w / (float)h, 0.5f, 1000.0f);
+    g_Renderer->setLight(Vector3f(10.0f, 50.0f, 30.0f), Vector3f(0.2f, 0.2f, 0.2f), Vector3f(1.0f, 1.0f, 1.0f));
 
-    float M[16];
-    M[0] = r.x();
-    M[4] = r.y();
-    M[8] = r.z();
-    M[12] = 0;
-    M[1] = u.x();
-    M[5] = u.y();
-    M[9] = u.z();
-    M[13] = 0;
-    M[2] = -f.x();
-    M[6] = -f.y();
-    M[10] = -f.z();
-    M[14] = 0;
-    M[3] = 0;
-    M[7] = 0;
-    M[11] = 0;
-    M[15] = 1;
-    glMultMatrixf(M);
-    glTranslatef(-eye.x(), -eye.y(), -eye.z());
-
-    // Grid
-    glDisable(GL_LIGHTING);
-    glLineWidth(3.0f); // Make lines thicker
-
-    glBegin(GL_LINES);
-    // Small axis indicator at target (X=Red, Y=Green, Z=Blue)
+    // Draw axis indicator at target
     Vector3f t = camTarget;
-
-    // X-Axis (Red)
-    glColor3f(1, 0, 0);
-    glVertex3f(t.x(), t.y(), t.z());
-    glVertex3f(t.x() + 1, t.y(), t.z());
-
-    // Y-Axis (Green)
-    glColor3f(0, 1, 0);
-    glVertex3f(t.x(), t.y(), t.z());
-    glVertex3f(t.x(), t.y() + 1, t.z());
-
-    // Z-Axis (Blue)
-    glColor3f(0, 0, 1);
-    glVertex3f(t.x(), t.y(), t.z());
-    glVertex3f(t.x(), t.y(), t.z() + 1);
-    glEnd();
-
-    glLineWidth(1.0f); // Reset line width
-    glEnable(GL_LIGHTING);
+    std::vector<LineVertex> axisLines = {
+        // X-Axis (Red)
+        {{t.x(), t.y(), t.z()}, {1, 0, 0}},
+        {{t.x() + 1, t.y(), t.z()}, {1, 0, 0}},
+        // Y-Axis (Green)
+        {{t.x(), t.y(), t.z()}, {0, 1, 0}},
+        {{t.x(), t.y() + 1, t.z()}, {0, 1, 0}},
+        // Z-Axis (Blue)
+        {{t.x(), t.y(), t.z()}, {0, 0, 1}},
+        {{t.x(), t.y(), t.z() + 1}, {0, 0, 1}},
+    };
+    g_Renderer->drawLines(axisLines, 3.0f);
     // UI
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplSDL2_NewFrame();
@@ -448,11 +382,16 @@ int main(int argc, char *argv[])
     if (SDL_Init(SDL_INIT_VIDEO) < 0)
         return -1;
 
-#ifdef EMSCRIPTEN
+#ifdef __EMSCRIPTEN__
     touchOnly = (bool)emscripten_run_script_int("window.matchMedia('(pointer:coarse)').matches ? 1 : 0");
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+#else
+    // Request OpenGL 3.3 core profile for modern GL
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
 #endif
 
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
@@ -467,6 +406,14 @@ int main(int argc, char *argv[])
     SDL_GL_MakeCurrent(Window, Context);
     SDL_GL_SetSwapInterval(1);
 
+    // Initialize Renderer (must be after GL context creation)
+    g_Renderer = new Renderer();
+    if (!g_Renderer->init())
+    {
+        std::cerr << "Failed to initialize renderer" << std::endl;
+        return -1;
+    }
+
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::StyleColorsDark();
@@ -474,7 +421,7 @@ int main(int argc, char *argv[])
 #ifdef __EMSCRIPTEN__
     ImGui_ImplOpenGL3_Init("#version 300 es");
 #else
-    ImGui_ImplOpenGL3_Init("#version 120");
+    ImGui_ImplOpenGL3_Init("#version 330 core");
 #endif
 
     // Initial Scene Setup
@@ -495,6 +442,8 @@ int main(int argc, char *argv[])
 #endif
 
     delete solver;
+    delete g_Renderer;
+    g_Renderer = nullptr;
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL2_Shutdown();
     ImGui::DestroyContext();

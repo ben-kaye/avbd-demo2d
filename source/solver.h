@@ -17,12 +17,6 @@
 #include <windows.h>
 #endif
 
-#ifdef TARGET_OS_MAC
-#include <OpenGL/GL.h>
-#else
-#include <GL/gl.h>
-#endif
-
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
 #include <vector> // Added for generic mesh data

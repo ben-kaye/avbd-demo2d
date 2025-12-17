@@ -10,6 +10,7 @@
  */
 
 #include "solver.h"
+#include "renderer.h"
 #include <iostream>
 
 // ----------------------------------------------------------------------------
@@ -65,6 +66,15 @@ bool Rigid::constrainedTo(Rigid *other) const
     return false;
 }
 
+void Rigid::updateInertia()
+{
+    // Transform local inertia tensor to world space
+    // I_world = R * I_local * R^T
+    Matrix3f R = pose.orientation.toRotationMatrix();
+    intertiaWorld = R * inertiaTensor * R.transpose();
+    invInertiaWorld = R * invInertiaTensor * R.transpose();
+}
+
 void Rigid::draw()
 {
     if (meshVertices.empty())
@@ -74,59 +84,64 @@ void Rigid::draw()
     Vector3f p = pose.position;
 
     // ------------------------------------------------------------------
-    // Generic Convex Hull Drawing
+    // Generic Convex Hull Drawing with Modern Renderer
     // ------------------------------------------------------------------
 
-    // 1. Draw Solid Faces
-    glColor3f(0.6f, 0.6f, 0.6f); // Grey
+    // 1. Build mesh vertices for solid faces (triangulated)
+    std::vector<MeshVertex> meshVerts;
+    meshVerts.reserve(meshFaces.size() * 6); // Estimate for quads -> 2 triangles each
 
     for (const auto &faceIndices : meshFaces)
     {
         if (faceIndices.size() < 3)
             continue;
 
-        glBegin(GL_POLYGON);
-
-        // Calculate Face Normal Dynamically: (v1 - v0) x (v2 - v0)
-        // This ensures correct lighting for any generic hull shape
+        // Calculate Face Normal: (v1 - v0) x (v2 - v0)
         Vector3f v0 = meshVertices[faceIndices[0]];
         Vector3f v1 = meshVertices[faceIndices[1]];
         Vector3f v2 = meshVertices[faceIndices[2]];
-
         Vector3f normalLocal = (v1 - v0).cross(v2 - v0).normalized();
-        Vector3f normalWorld = R * normalLocal;
 
-        glNormal3f(normalWorld.x(), normalWorld.y(), normalWorld.z());
-
-        for (int idx : faceIndices)
+        // Triangulate the face (fan triangulation for convex polygons)
+        for (size_t i = 1; i < faceIndices.size() - 1; ++i)
         {
-            Vector3f vLocal = meshVertices[idx];
-            Vector3f vWorld = p + R * vLocal;
-            glVertex3f(vWorld.x(), vWorld.y(), vWorld.z());
+            meshVerts.push_back({meshVertices[faceIndices[0]], normalLocal});
+            meshVerts.push_back({meshVertices[faceIndices[i]], normalLocal});
+            meshVerts.push_back({meshVertices[faceIndices[i + 1]], normalLocal});
         }
-        glEnd();
     }
 
-    // 2. Draw Wireframe Edges
-    glColor3f(0.0f, 0.0f, 0.0f); // Black
-    glBegin(GL_LINES);
+    // Build model matrix
+    Matrix4f modelMatrix = Matrix4f::Identity();
+    modelMatrix.block<3, 3>(0, 0) = R;
+    modelMatrix.block<3, 1>(0, 3) = p;
 
+    // Draw solid mesh
+    g_Renderer->drawMesh(meshVerts, modelMatrix, Vector3f(0.6f, 0.6f, 0.6f));
+
+    // 2. Build wireframe edges
+    std::vector<LineVertex> wireframeVerts;
+    wireframeVerts.reserve(meshFaces.size() * 8); // Estimate
+
+    Vector3f black(0.0f, 0.0f, 0.0f);
     for (const auto &faceIndices : meshFaces)
     {
         size_t n = faceIndices.size();
         for (size_t i = 0; i < n; ++i)
         {
             int idxA = faceIndices[i];
-            int idxB = faceIndices[(i + 1) % n]; // Loop back to start
+            int idxB = faceIndices[(i + 1) % n];
 
             Vector3f wa = p + R * meshVertices[idxA];
             Vector3f wb = p + R * meshVertices[idxB];
 
-            glVertex3f(wa.x(), wa.y(), wa.z());
-            glVertex3f(wb.x(), wb.y(), wb.z());
+            wireframeVerts.push_back({wa, black});
+            wireframeVerts.push_back({wb, black});
         }
     }
-    glEnd();
+
+    // Draw wireframe
+    g_Renderer->drawLines(wireframeVerts, 1.0f);
 }
 
 // ----------------------------------------------------------------------------

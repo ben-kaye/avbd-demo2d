@@ -10,6 +10,7 @@
  */
 
 #include "solver.h"
+#include "renderer.h"
 #include <iostream>
 #include <algorithm>
 
@@ -220,10 +221,9 @@ void Manifold::draw() const
     if (!SHOW_CONTACTS)
         return;
 
-    glDisable(GL_LIGHTING);
-    glColor3f(1.0f, 0.0f, 0.0f); // Red contact points
-    glPointSize(6.0f);
-    glBegin(GL_POINTS);
+    Vector3f red(1.0f, 0.0f, 0.0f);
+    std::vector<LineVertex> points;
+    points.reserve(numContacts * 2);
 
     for (int i = 0; i < numContacts; i++)
     {
@@ -232,10 +232,9 @@ void Manifold::draw() const
         Vector3f pB = bodyB->pose.position + contacts[i].rB;
 
         // Draw points on both bodies (should be coincident ideally)
-        glVertex3f(pA.x(), pA.y(), pA.z());
-        glVertex3f(pB.x(), pB.y(), pB.z());
+        points.push_back({pA, red});
+        points.push_back({pB, red});
     }
-    glEnd();
-    glPointSize(1.0f);
-    glEnable(GL_LIGHTING);
+
+    g_Renderer->drawPoints(points, 6.0f);
 }
