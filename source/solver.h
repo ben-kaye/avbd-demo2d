@@ -31,7 +31,7 @@ using namespace Eigen;
 // Define Vector6f for spatial vectors (not provided by Eigen by default)
 typedef Matrix<float, 6, 1> Vector6f;
 
-#define MAX_ROWS 4                // Most number of rows an individual constraint can have
+#define MAX_ROWS 6                // Most number of rows an individual constraint can have (2 contacts * 3 rows each)
 #define PENALTY_MIN 1.0f          // Minimum penalty parameter
 #define PENALTY_MAX 1000000000.0f // Maximum penalty parameter
 #define COLLISION_MARGIN 0.0005f  // Margin for collision detection to avoid flickering contacts
@@ -163,6 +163,9 @@ struct Force
     virtual bool initialize() = 0;
     virtual void computeConstraint(float alpha) = 0;
     virtual void computeDerivatives(Rigid *body) = 0;
+    // Compute geometric stiffness G_ij = λ⁺ * ∂²C/∂x² (Paper Eq. 17, Section 3.5)
+    // Returns diagonal approximation: diag(||col_0||, ||col_1||, ..., ||col_5||)
+    virtual Vector6f computeGeometricStiffness(Rigid *body, int row, float lambdaPlus) { return Vector6f::Zero(); }
     virtual void draw() const {}
 };
 
@@ -197,6 +200,7 @@ struct Spring : Force
     bool initialize() override { return true; }
     void computeConstraint(float alpha) override;
     void computeDerivatives(Rigid *body) override;
+    Vector6f computeGeometricStiffness(Rigid *body, int row, float lambdaPlus) override;
     void draw() const override;
 };
 
@@ -251,8 +255,9 @@ struct Manifold : Force
         Vector3f normal; // World space normal
 
         // Precomputed Jacobian parts (Spatial Vectors)
-        Vector6f JAn, JBn; // Normal direction Jacobians
-        Vector6f JAt, JBt; // Tangent direction Jacobians
+        Vector6f JAn, JBn;   // Normal direction Jacobians
+        Vector6f JAt, JBt;   // Tangent direction 1 (u) Jacobians
+        Vector6f JAb, JBb;   // Tangent direction 2 (v) Jacobians (Paper Eq. 15)
 
         Vector3f C0;
         bool stick;
@@ -264,7 +269,7 @@ struct Manifold : Force
 
     Manifold(Solver *solver, Rigid *bodyA, Rigid *bodyB);
 
-    int rows() const override { return numContacts * 2; }
+    int rows() const override { return numContacts * 3; }  // Normal + 2 tangents per contact (Paper Eq. 15)
     bool initialize() override;
     void computeConstraint(float alpha) override;
     void computeDerivatives(Rigid *body) override;

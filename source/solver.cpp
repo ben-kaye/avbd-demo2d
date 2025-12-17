@@ -81,9 +81,9 @@ void Solver::defaultParams()
     dt = 1.0f / 60.0f;
     gravity = -10.0f;
     iterations = 10;
-    beta = 100000.0f;
-    alpha = 0.99f;
-    gamma = 0.99f;
+    beta = 10.0f;     // Paper uses β = 10 for all examples (Section 4, Table 2)
+    alpha = 0.95f;    // Paper uses α = 0.95 (Section 3.6)
+    gamma = 0.99f;    // Paper uses γ = 0.99 (Section 3.7)
     postStabilize = true;
 }
 
@@ -124,17 +124,12 @@ void Solver::step()
         {
             for (int i = 0; i < force->rows(); i++)
             {
-                if (postStabilize)
-                {
-                    // Reuse lambda, decay penalty
-                    force->penalty[i] = clamp(force->penalty[i] * gamma, PENALTY_MIN, PENALTY_MAX);
-                }
-                else
-                {
-                    // Decay lambda and penalty
-                    force->lambda[i] = force->lambda[i] * alpha * gamma;
-                    force->penalty[i] = clamp(force->penalty[i] * gamma, PENALTY_MIN, PENALTY_MAX);
-                }
+                // Warm-start (Paper Eq. 19):
+                // k^(0) = max(γ * k^t, k_start)
+                // λ^(0) = αγλ^t
+                // Note: λ is scaled by α to prevent energy accumulation from error correction
+                force->lambda[i] = force->lambda[i] * alpha * gamma;
+                force->penalty[i] = clamp(force->penalty[i] * gamma, PENALTY_MIN, PENALTY_MAX);
                 force->penalty[i] = std::min(force->penalty[i], force->stiffness[i]);
             }
             prevPtr = &force->next;
@@ -229,11 +224,16 @@ void Solver::step()
 
                     float f = clamp(force->penalty[i] * force->C[i] + lambdaVal, force->fmin[i], force->fmax[i]);
 
-                    // rhs += J^T * f
-                    rhs += force->J[i] * f;
+                    // rhs -= J^T * f (Paper Eq. 9: f_ij = -(k*C + λ) * ∂C/∂x)
+                    rhs -= force->J[i] * f;
 
-                    // lhs += J^T * k * J
+                    // lhs += k * J * J^T + G_ij (Paper Eq. 17)
                     lhs += (force->J[i] * force->J[i].transpose()) * force->penalty[i];
+
+                    // Add geometric stiffness G_ij = λ⁺ * ∂²C/∂x² (diagonal approximation)
+                    Vector6f geomStiff = force->computeGeometricStiffness(body, i, f);
+                    for (int d = 0; d < 6; d++)
+                        lhs(d, d) += geomStiff(d);
                 }
             }
 

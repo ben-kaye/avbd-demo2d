@@ -80,6 +80,49 @@ void Spring::computeDerivatives(Rigid *body)
     H[0] = 0.0f;
 }
 
+Vector6f Spring::computeGeometricStiffness(Rigid *body, int row, float lambdaPlus)
+{
+    // Compute geometric stiffness G = λ⁺ * ∂²C/∂x² (Paper Eq. 17, Section 3.5)
+    // For spring: C = ||d|| - L where d = pA - pB
+    // ∂²C/∂p² = (1/||d||) * (I - n⊗n) for the linear part
+    // We return diagonal approximation: ||column_i|| for each DOF
+
+    Vector3f rA_world = bodyA->pose.orientation * rA;
+    Vector3f rB_world = bodyB->pose.orientation * rB;
+    Vector3f pA_pt = bodyA->pose.position + rA_world;
+    Vector3f pB_pt = bodyB->pose.position + rB_world;
+
+    Vector3f d = pA_pt - pB_pt;
+    float dist = d.norm();
+
+    if (dist < 1e-6f)
+        return Vector6f::Zero();
+
+    Vector3f n = d / dist;
+    float invDist = 1.0f / dist;
+
+    // Linear part: H_lin = (1/dist) * (I - n⊗n)
+    // Diagonal of (I - n⊗n) is [1-nx², 1-ny², 1-nz²]
+    // Column norms of (I - n⊗n) are approximately 1 for each column
+    // (since ||col_i||² = (1-ni²)² + nj²*ni² + nk²*ni² = 1-ni² for unit n)
+    Vector3f linDiag;
+    linDiag.x() = std::sqrt(1.0f - n.x()*n.x());
+    linDiag.y() = std::sqrt(1.0f - n.y()*n.y());
+    linDiag.z() = std::sqrt(1.0f - n.z()*n.z());
+    linDiag *= invDist * std::abs(lambdaPlus);
+
+    // Angular part: More complex, approximate with lever arm scaling
+    Vector3f r_world = (body == bodyA) ? rA_world : rB_world;
+    float leverArm = r_world.norm();
+    Vector3f angDiag = linDiag * leverArm;  // Scale by lever arm
+
+    Vector6f result;
+    result.head<3>() = linDiag;
+    result.tail<3>() = angDiag;
+
+    return result;
+}
+
 void Spring::draw() const
 {
     Vector3f v0 = bodyA->pose.position + bodyA->pose.orientation * rA;

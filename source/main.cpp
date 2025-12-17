@@ -38,7 +38,7 @@
 #endif
 
 #include "solver.h"
-#include "scenes.h" // Uncomment when scenes.h is available
+#include "scenes.h"
 
 #define WinWidth 1280
 #define WinHeight 720
@@ -58,10 +58,10 @@ Joint *drag = nullptr;
 // ----------------------------------------------------------------------------
 // CAMERA STATE
 // ----------------------------------------------------------------------------
-float camDist = 30.0f;                  
-Vector3f camTarget = Vector3f(0, 5, 0); 
-float camYaw = 0.0f;                    // Rotation around Y (radians)
-float camPitch = 0.5f;                  // Elevation (radians)
+float camDist = 30.0f;
+Vector3f camTarget = Vector3f(0, 3, 0);
+float camYaw = 0.0f;   // Rotation around Y (radians)
+float camPitch = 0.5f; // Elevation (radians)
 float fov = 45.0f;
 
 // ----------------------------------------------------------------------------
@@ -72,7 +72,7 @@ Vector3f boxSize = Vector3f(1.0f, 1.0f, 1.0f);
 Vector3f boxVelocity = Vector3f(0, 0, 0);
 float boxFriction = 0.5f;
 float boxDensity = 1.0f;
-bool paused = true;  // Start paused
+bool paused = true; // Start paused
 
 bool touchOnly = false;
 std::map<SDL_FingerID, Vector2f> activeFingers;
@@ -85,7 +85,7 @@ bool hasPrevGestureCenter = false;
 
 // Calculates the camera's Eye position and Basis vectors (Forward, Right, Up)
 // based on the current Target, Distance, Yaw, and Pitch.
-void getCameraBasis(Vector3f& eye, Vector3f& f, Vector3f& r, Vector3f& u)
+void getCameraBasis(Vector3f &eye, Vector3f &f, Vector3f &r, Vector3f &u)
 {
     // Convert Spherical (yaw, pitch) to Cartesian
     // We assume Y is UP.
@@ -105,13 +105,13 @@ void getCameraBasis(Vector3f& eye, Vector3f& f, Vector3f& r, Vector3f& u)
     // Basis Vectors (LookAt)
     // Forward points from Eye to Target
     f = (camTarget - eye).normalized();
-    
+
     // World Up
     Vector3f worldUp(0, 1, 0);
-    
+
     // Right = Forward x WorldUp
     r = f.cross(worldUp).normalized();
-    
+
     // Up = Right x Forward
     u = r.cross(f).normalized();
 }
@@ -130,24 +130,24 @@ Vector3f getMouseWorldPos(float mx, float my, float w, float h)
     // 3. View Space Ray Direction
     float aspect = w / h;
     float tanFov = tanf(fov * 0.5f * (PI / 180.0f));
-    
+
     // Construct ray in View Space:
     // Z is forward (f), X is right (r), Y is up (u)
-    // Note: In standard OpenGL, Forward is -Z. But our 'f' vector is computed manually towards target.
-    // So we project along the basis vectors.
-    
+
     Vector3f ray_world = (f + r * (x_ndc * aspect * tanFov) + u * (y_ndc * tanFov)).normalized();
 
     // 4. Intersect with Plane Z = 0 (Ground)
     // P = O + t*D
     // 0 = O.z + t*D.z  =>  t = -O.z / D.z
-    
-    if (std::abs(ray_world.z()) < 1e-6f) return Vector3f::Zero();
-    
+
+    if (std::abs(ray_world.z()) < 1e-6f)
+        return Vector3f::Zero();
+
     float t = -eye.z() / ray_world.z();
-    
+
     // If t is negative, the intersection is behind the camera
-    if (t < 0) return Vector3f::Zero();
+    if (t < 0)
+        return Vector3f::Zero();
 
     return eye + ray_world * t;
 }
@@ -159,11 +159,14 @@ Vector3f getMouseWorldPos(float mx, float my, float w, float h)
 void ui()
 {
     ImGui::Begin("Controls");
-    if (touchOnly) {
+    if (touchOnly)
+    {
         ImGui::Text("Orbit: One Finger Drag");
         ImGui::Text("Pan: Two Finger Drag");
         ImGui::Text("Zoom: Pinch");
-    } else {
+    }
+    else
+    {
         ImGui::Text("Orbit: Right Mouse");
         ImGui::Text("Pan: Space + Left Mouse");
         ImGui::Text("Zoom: Mouse Wheel");
@@ -175,20 +178,41 @@ void ui()
     ImGui::Separator();
     ImGui::Spacing();
 
-    if (ImGui::Button(" Clear World ")) solver->clear();
+    int scene = currScene;
+    if (ImGui::BeginCombo("Scene", sceneNames[scene]))
+    {
+        for (int i = 0; i < sceneCount; i++)
+        {
+            bool selected = scene == i;
+            if (ImGui::Selectable(sceneNames[i], selected) && i != currScene)
+            {
+                currScene = i;
+                scenes[currScene](solver);
+            }
+            if (selected)
+                ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+
+    if (ImGui::Button(" Reset "))
+        scenes[currScene](solver);
     ImGui::SameLine();
-    if (ImGui::Button("Default Params")) solver->defaultParams();
+    if (ImGui::Button("Default Params"))
+        solver->defaultParams();
 
     ImGui::Checkbox("Pause", &paused);
-    if (paused) {
+    if (paused)
+    {
         ImGui::SameLine();
-        if (ImGui::Button("Step")) solver->step();
+        if (ImGui::Button("Step"))
+            solver->step();
     }
 
     ImGui::Spacing();
     ImGui::SliderFloat("Box Friction", &boxFriction, 0.0f, 2.0f);
     ImGui::SliderFloat3("Box Size", boxSize.data(), 0.1f, 10.0f);
-    
+
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
@@ -216,7 +240,7 @@ void input()
         float sensitivity = 0.01f;
         camYaw -= io.MouseDelta.x * sensitivity;
         camPitch += io.MouseDelta.y * sensitivity;
-        
+
         // Clamp Pitch to avoid flipping over (89 degrees)
         camPitch = std::max(-1.5f, std::min(1.5f, camPitch));
     }
@@ -229,22 +253,24 @@ void input()
         Vector3f eye, f, r, u;
         getCameraBasis(eye, f, r, u);
 
-        float panScale = camDist * 0.002f; 
-        
+        float panScale = camDist * 0.002f;
+
         // Move target along Right and Up vectors
         camTarget -= r * (io.MouseDelta.x * panScale);
         camTarget += u * (io.MouseDelta.y * panScale);
     }
 
     // --- ZOOM ---
-    if (!io.WantCaptureMouse) {
+    if (!io.WantCaptureMouse)
+    {
         camDist *= powf(0.9f, io.MouseWheel);
-        if (camDist < 1.0f) camDist = 1.0f;
+        if (camDist < 1.0f)
+            camDist = 1.0f;
     }
 
     // --- DRAG BOX (Left Mouse Only) ---
     bool isPanning = ImGui::IsKeyDown(ImGuiKey_Space);
-    
+
     if (!io.KeyShift && !isPanning && io.MouseDown[ImGuiMouseButton_Left] && !io.WantCaptureMouse)
     {
         if (!drag)
@@ -297,10 +323,12 @@ void mainLoop()
                 Uint32 fullscreenFlag = FullScreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0;
                 SDL_SetWindowFullscreen(Window, fullscreenFlag);
             }
-            if (event.key.keysym.sym == SDLK_ESCAPE) Running = false;
+            if (event.key.keysym.sym == SDLK_ESCAPE)
+                Running = false;
         }
-        else if (event.type == SDL_QUIT) Running = false;
-        
+        else if (event.type == SDL_QUIT)
+            Running = false;
+
         // Touch events (simplified for brevity, keeping existing logic structure)
         // ... (Touch logic remains same as previous provided version) ...
     }
@@ -327,6 +355,8 @@ void mainLoop()
     glLightfv(GL_LIGHT0, GL_AMBIENT, lightAmb);
     glLightfv(GL_LIGHT0, GL_DIFFUSE, lightDiff);
 
+    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL); // <-- ADD THIS LINE
+
     // Projection
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
@@ -348,29 +378,51 @@ void mainLoop()
     getCameraBasis(eye, f, r, u);
 
     float M[16];
-    M[0] = r.x(); M[4] = r.y(); M[8] = r.z(); M[12] = 0;
-    M[1] = u.x(); M[5] = u.y(); M[9] = u.z(); M[13] = 0;
-    M[2] = -f.x(); M[6] = -f.y(); M[10] = -f.z(); M[14] = 0;
-    M[3] = 0;     M[7] = 0;     M[11] = 0;    M[15] = 1;
+    M[0] = r.x();
+    M[4] = r.y();
+    M[8] = r.z();
+    M[12] = 0;
+    M[1] = u.x();
+    M[5] = u.y();
+    M[9] = u.z();
+    M[13] = 0;
+    M[2] = -f.x();
+    M[6] = -f.y();
+    M[10] = -f.z();
+    M[14] = 0;
+    M[3] = 0;
+    M[7] = 0;
+    M[11] = 0;
+    M[15] = 1;
     glMultMatrixf(M);
     glTranslatef(-eye.x(), -eye.y(), -eye.z());
 
     // Grid
     glDisable(GL_LIGHTING);
-    glBegin(GL_LINES);
-    glColor3f(0.5f, 0.5f, 0.5f);
-    for (int i = -20; i <= 20; i++)
-    {
-        glVertex3f((float)i, 0, -20.0f); glVertex3f((float)i, 0, 20.0f);
-        glVertex3f(-20.0f, 0, (float)i); glVertex3f(20.0f, 0, (float)i);
-    }
-    // Small axis indicator at target
-    glColor3f(1,0,0); glVertex3f(camTarget.x(), camTarget.y(), camTarget.z()); glVertex3f(camTarget.x()+1, camTarget.y(), camTarget.z());
-    glColor3f(0,1,0); glVertex3f(camTarget.x(), camTarget.y(), camTarget.z()); glVertex3f(camTarget.x(), camTarget.y()+1, camTarget.z());
-    glColor3f(0,0,1); glVertex3f(camTarget.x(), camTarget.y(), camTarget.z()); glVertex3f(camTarget.x(), camTarget.y(), camTarget.z()+1);
-    glEnd();
-    glEnable(GL_LIGHTING);
+    glLineWidth(3.0f); // Make lines thicker
 
+    glBegin(GL_LINES);
+    // Small axis indicator at target (X=Red, Y=Green, Z=Blue)
+    Vector3f t = camTarget;
+
+    // X-Axis (Red)
+    glColor3f(1, 0, 0);
+    glVertex3f(t.x(), t.y(), t.z());
+    glVertex3f(t.x() + 1, t.y(), t.z());
+
+    // Y-Axis (Green)
+    glColor3f(0, 1, 0);
+    glVertex3f(t.x(), t.y(), t.z());
+    glVertex3f(t.x(), t.y() + 1, t.z());
+
+    // Z-Axis (Blue)
+    glColor3f(0, 0, 1);
+    glVertex3f(t.x(), t.y(), t.z());
+    glVertex3f(t.x(), t.y(), t.z() + 1);
+    glEnd();
+
+    glLineWidth(1.0f); // Reset line width
+    glEnable(GL_LIGHTING);
     // UI
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplSDL2_NewFrame();
@@ -380,7 +432,8 @@ void mainLoop()
     ui();
 
     // Physics
-    if (!paused) solver->step();
+    if (!paused)
+        solver->step();
     solver->draw();
 
     // Render
@@ -392,7 +445,8 @@ void mainLoop()
 
 int main(int argc, char *argv[])
 {
-    if (SDL_Init(SDL_INIT_VIDEO) < 0) return -1;
+    if (SDL_Init(SDL_INIT_VIDEO) < 0)
+        return -1;
 
 #ifdef EMSCRIPTEN
     touchOnly = (bool)emscripten_run_script_int("window.matchMedia('(pointer:coarse)').matches ? 1 : 0");
@@ -405,9 +459,11 @@ int main(int argc, char *argv[])
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 4);
 
     Window = SDL_CreateWindow("AVBD 3D", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, WinWidth, WinHeight, WindowFlags);
-    if (!Window) return -1;
+    if (!Window)
+        return -1;
     Context = SDL_GL_CreateContext(Window);
-    if (!Context) return -1;
+    if (!Context)
+        return -1;
     SDL_GL_MakeCurrent(Window, Context);
     SDL_GL_SetSwapInterval(1);
 
@@ -421,12 +477,12 @@ int main(int argc, char *argv[])
     ImGui_ImplOpenGL3_Init("#version 120");
 #endif
 
-    // Initial Scene
-    new Rigid(solver, Vector3f(10, 1, 10), 0.0f, 1.0f, Vector3f(0, -0.5f, 0));
-    Rigid* cube = new Rigid(solver, Vector3f(1, 1, 1), 1.0f, 0.5f, Vector3f(0, 5, 0));
+    // Initial Scene Setup
+    Rigid *ground = new Rigid(solver, Vector3f(40, 1, 40), 0.0f, 1.0f, Vector3f(0, -0.5f, 0), Vector3f::Zero()); // Larger ground plane
+    Rigid *cube = new Rigid(solver, Vector3f(1, 1, 1), 1.0f, 0.5f, Vector3f(0, 5, 0), Vector3f::Zero());
 
-    // Rotate cube 60 degrees around Y axis to verify positioning
-    float angle = 60.0f * PI / 180.0f;  // 60 degrees in radians
+    // Rotate cube 60 degrees around Y axis
+    float angle = 60.0f * PI / 180.0f; // 60 degrees in radians
     cube->pose.orientation = Quaternionf(AngleAxisf(angle, Vector3f::UnitY()));
     cube->initial.orientation = cube->pose.orientation;
     cube->inertial.orientation = cube->pose.orientation;
@@ -434,7 +490,8 @@ int main(int argc, char *argv[])
 #ifdef __EMSCRIPTEN__
     emscripten_set_main_loop(mainLoop, 0, 1);
 #else
-    while (Running) mainLoop();
+    while (Running)
+        mainLoop();
 #endif
 
     delete solver;
