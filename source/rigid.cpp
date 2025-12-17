@@ -112,14 +112,24 @@ void Rigid::draw()
         p + R * Vector3f(-half.x(), half.y(), half.z())    // 7
     };
 
-    // 6 faces defined by indices into verts
+// 6 faces defined by indices into verts (CCW winding when viewed from outside)
     static const int faces[6][4] = {
-        {0, 1, 2, 3}, // -Z face
-        {4, 5, 6, 7}, // +Z face
-        {0, 1, 5, 4}, // -Y face
-        {3, 2, 6, 7}, // +Y face
-        {0, 3, 7, 4}, // -X face
-        {1, 2, 6, 5}  // +X face
+        {0, 1, 2, 3}, // -Z face (correct)
+        {4, 7, 6, 5}, // +Z face (reversed)
+        {0, 4, 5, 1}, // -Y face (reversed)
+        {3, 7, 6, 2}, // +Y face (reversed)
+        {0, 3, 7, 4}, // -X face (correct)
+        {1, 5, 6, 2}  // +X face (reversed)
+    };
+
+    // Local normals corresponding to the faces array
+    static const Vector3f localNormals[6] = {
+        Vector3f(0.0f, 0.0f, -1.0f), // -Z
+        Vector3f(0.0f, 0.0f, 1.0f),  // +Z
+        Vector3f(0.0f, -1.0f, 0.0f), // -Y
+        Vector3f(0.0f, 1.0f, 0.0f),  // +Y
+        Vector3f(-1.0f, 0.0f, 0.0f), // -X
+        Vector3f(1.0f, 0.0f, 0.0f)   // +X
     };
 
     // Draw Solid Faces
@@ -127,13 +137,12 @@ void Rigid::draw()
     glBegin(GL_QUADS);
     for (int i = 0; i < 6; ++i)
     {
-        Vector3f v0 = verts[faces[i][0]];
-        Vector3f v1 = verts[faces[i][1]];
-        Vector3f v2 = verts[faces[i][2]];
+        // 1. Transform the pre-defined local normal to the world space
+        Vector3f localN = localNormals[i];
+        Vector3f worldN = R * localN;
 
-        // Compute face normal for lighting
-        Vector3f n = (v1 - v0).cross(v2 - v0).normalized();
-        glNormal3f(n.x(), n.y(), n.z());
+        // 2. Set the world normal BEFORE drawing the vertices for the quad
+        glNormal3f(worldN.x(), worldN.y(), worldN.z());
 
         for (int j = 0; j < 4; ++j)
         {
@@ -142,7 +151,6 @@ void Rigid::draw()
         }
     }
     glEnd();
-
     // Draw Wireframe Edges
     static const int edges[12][2] = {
         {0, 1}, {1, 2}, {2, 3}, {3, 0}, // Bottom loop
