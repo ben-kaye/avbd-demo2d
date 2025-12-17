@@ -1,18 +1,34 @@
 /*
-* Copyright (c) 2025 Chris Giles
-*
-* Permission to use, copy, modify, distribute and sell this software
-* and its documentation for any purpose is hereby granted without fee,
-* provided that the above copyright notice appear in all copies.
-* Chris Giles makes no representations about the suitability
-* of this software for any purpose.
-* It is provided "as is" without express or implied warranty.
-*/
+ * Copyright (c) 2025 Chris Giles
+ *
+ * Permission to use, copy, modify, distribute and sell this software
+ * and its documentation for any purpose is hereby granted without fee,
+ * provided that the above copyright notice appear in all copies.
+ * Chris Giles makes no representations about the suitability
+ * of this software for any purpose.
+ * It is provided "as is" without express or implied warranty.
+ */
 
 #include "solver.h"
+#include <algorithm>
+#include <iostream>
+
+// Helper to clamp values
+template <typename T>
+T clamp(T n, T lower, T upper)
+{
+    return std::max(lower, std::min(n, upper));
+}
+
+// Helper for sign
+template <typename T>
+T sign(T val)
+{
+    return (T(0) < val) - (val < T(0));
+}
 
 Solver::Solver()
-    : bodies(0), forces(0)
+    : bodies(nullptr), forces(nullptr)
 {
     defaultParams();
 }
@@ -22,27 +38,42 @@ Solver::~Solver()
     clear();
 }
 
-Rigid* Solver::pick(float2 at, float2& local)
+Rigid *Solver::pick(Vector2f at, Vector2f &local)
 {
-    // Find which body is at the given point
-    for (Rigid* body = bodies; body != 0; body = body->next)
+    // Find which body is at the given point (Assuming 'at' is in XY plane)
+    Vector3f worldPoint(at.x(), at.y(), 0.0f);
+
+    for (Rigid *body = bodies; body != nullptr; body = body->next)
     {
-        float2x2 Rt = rotation(-body->position.z);
-        local = Rt * (at - body->position.xy());
-        if (local.x >= -body->size.x * 0.5f && local.x <= body->size.x * 0.5f &&
-            local.y >= -body->size.y * 0.5f && local.y <= body->size.y * 0.5f)
+        // Transform world point to local space: R^T * (P_world - P_body)
+        Vector3f local3D = body->pose.orientation.conjugate() * (worldPoint - body->pose.position);
+
+        // Check AABB
+        if (local3D.x() >= -body->size.x() * 0.5f && local3D.x() <= body->size.x() * 0.5f &&
+            local3D.y() >= -body->size.y() * 0.5f && local3D.y() <= body->size.y() * 0.5f)
+        {
+            local = Vector2f(local3D.x(), local3D.y());
             return body;
+        }
     }
-    return 0;
+    return nullptr;
 }
 
 void Solver::clear()
 {
     while (forces)
+    {
+        Force *next = forces->next;
         delete forces;
+        forces = next;
+    }
 
     while (bodies)
+    {
+        Rigid *next = bodies->next;
         delete bodies;
+        bodies = next;
+    }
 }
 
 void Solver::defaultParams()
@@ -50,53 +81,44 @@ void Solver::defaultParams()
     dt = 1.0f / 60.0f;
     gravity = -10.0f;
     iterations = 10;
-
-    // Note: in the paper, beta is suggested to be [1, 1000]. Technically, the best choice will
-    // depend on the length, mass, and constraint function scales (ie units) of your simulation,
-    // along with your strategy for incrementing the penalty parameters.
-    // If the value is not in the right range, you may see slower convergance for complex scenes.
     beta = 100000.0f;
-
-    // Alpha controls how much stabilization is applied. Higher values give slower and smoother
-    // error correction, and lower values are more responsive and energetic. Tune this depending
-    // on your desired constraint error response.
     alpha = 0.99f;
-
-    // Gamma controls how much the penalty and lambda values are decayed each step during warmstarting.
-    // This should always be < 1 so that the penalty values can decrease (unless you use a different
-    // penalty parameter strategy which does not require decay).
     gamma = 0.99f;
-
-    // Post stabilization applies an extra iteration to fix positional error.
-    // This removes the need for the alpha parameter, which can make tuning a little easier.
     postStabilize = true;
 }
 
 void Solver::step()
 {
-    // Perform broadphase collision detection
-    // This is a naive O(n^2) approach, but it is sufficient for small numbers of bodies in this sample.
-    for (Rigid* bodyA = bodies; bodyA != 0; bodyA = bodyA->next)
+    // --------------------------------------------------------
+    // 1. BROADPHASE (Collision Detection)
+    // --------------------------------------------------------
+    for (Rigid *bodyA = bodies; bodyA != nullptr; bodyA = bodyA->next)
     {
-        for (Rigid* bodyB = bodyA->next; bodyB != 0; bodyB = bodyB->next)
+        for (Rigid *bodyB = bodyA->next; bodyB != nullptr; bodyB = bodyB->next)
         {
-            float2 dp = bodyA->position.xy() - bodyB->position.xy();
+            // Simple bounding sphere check
+            Vector3f dp_pos = bodyA->pose.position - bodyB->pose.position;
             float r = bodyA->radius + bodyB->radius;
-            if (dot(dp, dp) <= r * r && !bodyA->constrainedTo(bodyB))
+
+            if (dp_pos.squaredNorm() <= r * r && !bodyA->constrainedTo(bodyB))
+            {
                 new Manifold(this, bodyA, bodyB);
+            }
         }
     }
 
-    // Initialize and warmstart forces
-    for (Force* force = forces; force != 0;)
+    // --------------------------------------------------------
+    // 2. FORCE INITIALIZATION
+    // --------------------------------------------------------
+    Force **prevPtr = &forces;
+    for (Force *force = forces; force != nullptr;)
     {
-        // Initialization can including caching anything that is constant over the step
         if (!force->initialize())
         {
-            // Force has returned false meaning it is inactive, so remove it from the solver
-            Force* next = force->next;
-            delete force;
-            force = next;
+            Force *toDelete = force;
+            *prevPtr = force->next;
+            force = force->next;
+            delete toDelete;
         }
         else
         {
@@ -104,136 +126,159 @@ void Solver::step()
             {
                 if (postStabilize)
                 {
-                    // With post stabilization, we can reuse the full lambda from the previous step,
-                    // and only need to reduce the penalty parameters
+                    // Reuse lambda, decay penalty
                     force->penalty[i] = clamp(force->penalty[i] * gamma, PENALTY_MIN, PENALTY_MAX);
                 }
                 else
                 {
-                    // Warmstart the dual variables and penalty parameters (Eq. 19)
-                    // Penalty is safely clamped to a minimum and maximum value
+                    // Decay lambda and penalty
                     force->lambda[i] = force->lambda[i] * alpha * gamma;
                     force->penalty[i] = clamp(force->penalty[i] * gamma, PENALTY_MIN, PENALTY_MAX);
                 }
-
-                // If it's not a hard constraint, we don't let the penalty exceed the material stiffness
-                force->penalty[i] = min(force->penalty[i], force->stiffness[i]);
+                force->penalty[i] = std::min(force->penalty[i], force->stiffness[i]);
             }
-
+            prevPtr = &force->next;
             force = force->next;
         }
     }
 
-    // Initialize and warmstart bodies (ie primal variables)
-    for (Rigid* body = bodies; body != 0; body = body->next)
+    // --------------------------------------------------------
+    // 3. INTEGRATION & WARMSTART (Predictor Step)
+    // --------------------------------------------------------
+    for (Rigid *body = bodies; body != nullptr; body = body->next)
     {
-        // Don't let bodies rotate too fast
-        body->velocity.z = clamp(body->velocity.z, -50.0f, 50.0f);
+        // Save Initial Pose (P_n)
+        body->initial = body->pose;
 
-        // Compute inertial position (Eq 2)
-        body->inertial = body->position + body->velocity * dt;
+        // Apply Gravity to Velocity
         if (body->mass > 0)
-            body->inertial += float3{ 0, gravity, 0 } * (dt * dt);
+        {
+            Vector6f gravityForce = Vector6f::Zero();
+            gravityForce(1) = gravity; // Y-axis gravity
+            body->velocity += gravityForce * dt;
+        }
 
-        // Adaptive warmstart (See original VBD paper)
-        float3 accel = (body->velocity - body->prevVelocity) / dt;
-        float accelExt = accel.y * sign(gravity);
-        float accelWeight = clamp(accelExt / abs(gravity), 0.0f, 1.0f);
-        if (!isfinite(accelWeight)) accelWeight = 0.0f;
+        // Adaptive Warmstart: Estimate acceleration
+        Vector6f accel = (body->velocity - body->prevVelocity) / dt;
 
-        // Save initial position (x-) and compute warmstarted position (See original VBD paper)
-        body->initial = body->position;
-        body->position = body->position + body->velocity * dt + float3{ 0, gravity, 0 } * (accelWeight * dt * dt);
+        float accelExt = accel(1) * sign(gravity);
+        float accelWeight = clamp(accelExt / std::abs(gravity), 0.0f, 1.0f);
+        if (!std::isfinite(accelWeight))
+            accelWeight = 0.0f;
+
+        // Compute Inertial Pose (P*)
+        // P* = P + V*dt + GravityCorrection
+        body->inertial = body->pose.applyDelta(body->velocity * dt);
+
+        Vector6f gravityStep = Vector6f::Zero();
+        gravityStep(1) = gravity * (accelWeight * dt * dt);
+        body->inertial = body->inertial.applyDelta(gravityStep);
+
+        // Initialize current pose to the predicted inertial pose
+        body->pose = body->inertial;
+
+        // Update cached World Inverse Inertia: J * M^-1 * J^T
+        Matrix3f R = body->pose.orientation.toRotationMatrix();
+        body->invInertiaWorld = R * body->invInertiaTensor * R.transpose();
     }
 
-    // Main solver loop
-    // If using post stabilization, we'll use one extra iteration for the stabilization
+    // --------------------------------------------------------
+    // 4. MAIN SOLVER LOOP
+    // --------------------------------------------------------
     int totalIterations = iterations + (postStabilize ? 1 : 0);
 
     for (int it = 0; it < totalIterations; it++)
     {
-        // If using post stabilization, either remove all or none of the pre-existing constraint error
         float currentAlpha = alpha;
         if (postStabilize)
-            currentAlpha = it < iterations ? 1.0f : 0.0f;
+            currentAlpha = (it < iterations) ? 1.0f : 0.0f;
 
-        // Primal update
-        for (Rigid* body = bodies; body != 0; body = body->next)
+        // --- PRIMAL UPDATE (Positions) ---
+        for (Rigid *body = bodies; body != nullptr; body = body->next)
         {
-            // Skip static / kinematic bodies
             if (body->mass <= 0)
                 continue;
 
-            // Initialize left and right hand sides of the linear system (Eqs. 5, 6)
-            float3x3 M = diagonal(body->mass, body->mass, body->moment);
-            float3x3 lhs = M / (dt * dt);
-            float3 rhs = M / (dt * dt) * (body->position - body->inertial);
+            // 1. Build Mass Matrix (6x6)
+            Eigen::Matrix<float, 6, 6> M_tilde;
+            M_tilde.setZero();
+            float m_dt2 = body->mass / (dt * dt);
+            M_tilde.topLeftCorner<3, 3>() = Matrix3f::Identity() * m_dt2;
 
-            // Iterate over all forces acting on the body
-            for (Force* force = body->forces; force != 0; force = (force->bodyA == body) ? force->nextA : force->nextB)
+            // I_world / dt^2
+            Matrix3f R = body->pose.orientation.toRotationMatrix();
+            Matrix3f I_world = R * body->inertiaTensor * R.transpose();
+            M_tilde.bottomRightCorner<3, 3>() = I_world / (dt * dt);
+
+            Eigen::Matrix<float, 6, 6> lhs = M_tilde;
+
+            // RHS = M_tilde * (P_inertial - P_current)
+            // Note: We use body->inertial here directly
+            Vector6f delta = body->inertial.getDelta(body->pose);
+            Vector6f rhs = M_tilde * delta;
+
+            // 2. Accumulate Constraints
+            for (Force *force = body->forces; force != nullptr; force = (force->bodyA == body) ? force->nextA : force->nextB)
             {
-                // Compute constraint and its derivatives
                 force->computeConstraint(currentAlpha);
                 force->computeDerivatives(body);
 
                 for (int i = 0; i < force->rows(); i++)
                 {
-                    // Use lambda as 0 if it's not a hard constraint
-                    float lambda = isinf(force->stiffness[i]) ? force->lambda[i] : 0.0f;
+                    float lambdaVal = std::isinf(force->stiffness[i]) ? force->lambda[i] : 0.0f;
 
-                    // Compute the clamped force magnitude (Sec 3.2)
-                    float f = clamp(force->penalty[i] * force->C[i] + lambda, force->fmin[i], force->fmax[i]);
+                    float f = clamp(force->penalty[i] * force->C[i] + lambdaVal, force->fmin[i], force->fmax[i]);
 
-                    // Compute the diagonally lumped geometric stiffness term (Sec 3.5)
-                    float3x3 G = diagonal(length(force->H[i].col(0)), length(force->H[i].col(1)), length(force->H[i].col(2))) * abs(f);
-
-                    // Accumulate force (Eq. 13) and hessian (Eq. 17)
+                    // rhs += J^T * f
                     rhs += force->J[i] * f;
-                    lhs += outer(force->J[i], force->J[i] * force->penalty[i]) + G;
+
+                    // lhs += J^T * k * J
+                    lhs += (force->J[i] * force->J[i].transpose()) * force->penalty[i];
                 }
             }
 
-            // Solve the SPD linear system using LDL and apply the update (Eq. 4)
-            body->position -= solve(lhs, rhs);
+            // 3. Solve & Update
+            Vector6f dx = lhs.ldlt().solve(rhs);
+            body->pose = body->pose.applyDelta(dx);
         }
 
-        // Dual update, only for non stabilized iterations in the case of post stabilization
-        // If doing more than one post stabilization iteration, we can still do a dual update,
-        // but make sure not to persist the penalty or lambda updates done during the stabilization iterations for the next frame.
+        // --- DUAL UPDATE (Lagrange Multipliers) ---
         if (it < iterations)
         {
-            for (Force* force = forces; force != 0; force = force->next)
+            for (Force *force = forces; force != nullptr; force = force->next)
             {
-                // Compute constraint
                 force->computeConstraint(currentAlpha);
 
                 for (int i = 0; i < force->rows(); i++)
                 {
-                    // Use lambda as 0 if it's not a hard constraint
-                    float lambda = isinf(force->stiffness[i]) ? force->lambda[i] : 0.0f;
+                    float lambdaVal = std::isinf(force->stiffness[i]) ? force->lambda[i] : 0.0f;
 
-                    // Update lambda (Eq 11)
-                    force->lambda[i] = clamp(force->penalty[i] * force->C[i] + lambda, force->fmin[i], force->fmax[i]);
+                    force->lambda[i] = clamp(force->penalty[i] * force->C[i] + lambdaVal, force->fmin[i], force->fmax[i]);
 
-                    // Disable the force if it has exceeded its fracture threshold
-                    if (fabsf(force->lambda[i]) >= force->fracture[i])
+                    if (std::abs(force->lambda[i]) >= force->fracture[i])
                         force->disable();
 
-                    // Update the penalty parameter and clamp to material stiffness if we are within the force bounds (Eq. 16)
                     if (force->lambda[i] > force->fmin[i] && force->lambda[i] < force->fmax[i])
-                        force->penalty[i] = min(force->penalty[i] + beta * abs(force->C[i]), min(PENALTY_MAX, force->stiffness[i]));
+                    {
+                        float increment = beta * std::abs(force->C[i]);
+                        force->penalty[i] = std::min(force->penalty[i] + increment, std::min(PENALTY_MAX, force->stiffness[i]));
+                    }
                 }
             }
         }
 
-        // If we are are the final iteration before post stabilization, compute velocities (BDF1)
+        // --- VELOCITY UPDATE (Final Iteration) ---
         if (it == iterations - 1)
         {
-            for (Rigid* body = bodies; body != 0; body = body->next)
+            for (Rigid *body = bodies; body != nullptr; body = body->next)
             {
                 body->prevVelocity = body->velocity;
                 if (body->mass > 0)
-                    body->velocity = (body->position - body->initial) / dt;
+                {
+                    // V = (P_current - P_initial) / dt
+                    // Note: We use body->initial here directly
+                    body->velocity = body->pose.getDelta(body->initial) / dt;
+                }
             }
         }
     }
@@ -241,8 +286,8 @@ void Solver::step()
 
 void Solver::draw()
 {
-    for (Rigid* body = bodies; body != 0; body = body->next)
+    for (Rigid *body = bodies; body != nullptr; body = body->next)
         body->draw();
-    for (Force* force = forces; force != 0; force = force->next)
+    for (Force *force = forces; force != nullptr; force = force->next)
         force->draw();
 }

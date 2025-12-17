@@ -1,18 +1,19 @@
 /*
-* Copyright (c) 2025 Chris Giles
-*
-* Permission to use, copy, modify, distribute and sell this software
-* and its documentation for any purpose is hereby granted without fee,
-* provided that the above copyright notice appear in all copies.
-* Chris Giles makes no representations about the suitability
-* of this software for any purpose.
-* It is provided "as is" without express or implied warranty.
-*/
+ * Copyright (c) 2025 Chris Giles
+ *
+ * Permission to use, copy, modify, distribute and sell this software
+ * and its documentation for any purpose is hereby granted without fee,
+ * provided that the above copyright notice appear in all copies.
+ * Chris Giles makes no representations about the suitability
+ * of this software for any purpose.
+ * It is provided "as is" without express or implied warranty.
+ */
 
 #include <stdio.h>
 #include <stdint.h>
 #include <assert.h>
 #include <map>
+#include <cmath>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -30,39 +31,74 @@
 #include <imgui.h>
 #include <backends/imgui_impl_sdl2.h>
 #include <backends/imgui_impl_opengl3.h>
+#include <Eigen/Dense>
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #endif
 
-#include "maths.h"
 #include "solver.h"
-#include "scenes.h"
+// #include "scenes.h" // Commented out until you port your scenes to the new API
 
 #define WinWidth 1280
 #define WinHeight 720
+#define PI 3.1415926535f
 
-bool Running = 1;
-bool FullScreen = 0;
+using namespace Eigen;
+
+bool Running = true;
+bool FullScreen = false;
 SDL_Window *Window;
 SDL_GLContext Context;
 int WindowFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
 
-Solver* solver = new Solver();
-Joint* drag = 0;
-float camZoom = 25.0f;
-float2 camPos = { 0, 5 };
+Solver *solver = new Solver();
+Joint *drag = nullptr;
+
+// Camera State
+float camDist = 30.0f;                  // Distance from origin (Z-axis)
+Vector3f camTarget = Vector3f(0, 5, 0); // Where the camera looks
+float fov = 45.0f;
+
 int currScene = 4;
-float2 boxSize = { 1, 1 };
-float2 boxVelocity = { 0, 0 };
+Vector3f boxSize = Vector3f(1.0f, 1.0f, 1.0f);
+Vector3f boxVelocity = Vector3f(0, 0, 0);
 float boxFriction = 0.5f;
 float boxDensity = 1.0f;
 bool paused = false;
 
 bool touchOnly = false;
-std::map<SDL_FingerID, float2> activeFingers;
-float2 prevGestureCenter;
+std::map<SDL_FingerID, Vector2f> activeFingers;
+Vector2f prevGestureCenter;
 bool hasPrevGestureCenter = false;
+
+// Helper: Ray-Plane Intersection to get 3D world coordinate at Z=0 from mouse
+Vector3f getMouseWorldPos(float mx, float my, float w, float h)
+{
+    // 1. Normalized Device Coordinates (NDC)
+    float x_ndc = (2.0f * mx / w) - 1.0f;
+    float y_ndc = 1.0f - (2.0f * my / h); // Flip Y
+
+    // 2. View Space Ray
+    float aspect = w / h;
+    float tanFov = tanf(fov * 0.5f * (PI / 180.0f));
+
+    Vector3f ray_view(x_ndc * aspect * tanFov, y_ndc * tanFov, -1.0f);
+
+    // 3. World Space Ray (Camera is at camTarget + (0,0,camDist))
+    // We assume camera looks down -Z, so View->World rotation is identity
+    Vector3f ray_world = ray_view.normalized();
+    Vector3f camPos = camTarget + Vector3f(0, 0, camDist);
+
+    // 4. Intersect with Plane Z = 0
+    // P = O + t*D
+    // 0 = O.z + t*D.z  =>  t = -O.z / D.z
+    if (std::abs(ray_world.z()) < 1e-6f)
+        return Vector3f::Zero(); // Parallel
+
+    float t = -camPos.z() / ray_world.z();
+    return camPos + ray_world * t;
+}
 
 void ui()
 {
@@ -77,37 +113,29 @@ void ui()
     }
     else
     {
-        ImGui::Text("Move Cam: W,A,S,D / Middle Mouse");
-        ImGui::Text("Zoom Cam: Q,E / Mouse Wheel");
-        ImGui::Text("Make Box: Right Mouse Button");
-        ImGui::Text("Drag Box: Left Mouse Button");
+        ImGui::Text("Move Cam: Right Mouse Drag");
+        ImGui::Text("Zoom Cam: Mouse Wheel");
+        ImGui::Text("Make Box: Shift + Left Click");
+        ImGui::Text("Drag Box: Left Click");
     }
 
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
 
+    /* // Scene selection logic (Disabled until scenes.h is ported)
     int scene = currScene;
-    if (ImGui::BeginCombo("Scene", sceneNames[scene]))
+    if (ImGui::BeginCombo("Scene", "Scenes (Disabled)"))
     {
-        for (int i = 0; i < sceneCount; i++)
-        {
-            bool selected = scene == i;
-            if (ImGui::Selectable(sceneNames[i], selected) && i != currScene)
-            {
-                currScene = i;
-                scenes[currScene](solver);
-            }
-            if (selected)
-                ImGui::SetItemDefaultFocus();
-        }
+        // ... scene loop ...
         ImGui::EndCombo();
     }
+    */
 
-    if (ImGui::Button(" Reset "))
-        scenes[currScene](solver);
+    if (ImGui::Button(" Clear World "))
+        solver->clear();
     ImGui::SameLine();
-    if (ImGui::Button("Default"))
+    if (ImGui::Button("Default Params"))
         solver->defaultParams();
 
     ImGui::Checkbox("Pause", &paused);
@@ -120,14 +148,14 @@ void ui()
 
     ImGui::Spacing();
     ImGui::SliderFloat("Box Friction", &boxFriction, 0.0f, 2.0f);
-    ImGui::SliderFloat2("Box Size", &boxSize.x, 0.1f, 10.0f);
-    ImGui::SliderFloat2("Box Velocity", &boxVelocity.x, -20.0f, 20.0f);
+    ImGui::SliderFloat3("Box Size", boxSize.data(), 0.1f, 10.0f);
+    ImGui::SliderFloat3("Box Velocity", boxVelocity.data(), -20.0f, 20.0f);
 
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
 
-    ImGui::SliderFloat("Gravity", &solver->gravity, -20.0f, 20.0f);
+    ImGui::SliderFloat("Gravity Y", &solver->gravity, -20.0f, 20.0f);
     ImGui::SliderFloat("Dt", &solver->dt, 0.001f, 0.1f);
     ImGui::SliderInt("Iterations", &solver->iterations, 1, 50);
 
@@ -143,56 +171,69 @@ void ui()
 
 void input()
 {
-    auto& io = ImGui::GetIO();
+    auto &io = ImGui::GetIO();
+    int w, h;
+    SDL_GetWindowSize(Window, &w, &h);
 
-    // Convert mouse position to world coordinates
-    float2 mousePos = camPos + (float2{ io.MousePos.x, io.DisplaySize.y - io.MousePos.y } -
-        float2{ io.DisplaySize.x, io.DisplaySize.y } *0.5f) / camZoom;
+    // Convert mouse to world position on Z=0 plane
+    Vector3f worldPos = getMouseWorldPos(io.MousePos.x, io.MousePos.y, (float)w, (float)h);
 
-    // Camera keyboard controls
-    if (ImGui::IsKeyDown(ImGuiKey_D))
-        camPos.x += 10 / camZoom;
-    if (ImGui::IsKeyDown(ImGuiKey_A))
-        camPos.x -= 10 / camZoom;
-    if (ImGui::IsKeyDown(ImGuiKey_W))
-        camPos.y += 10 / camZoom;
-    if (ImGui::IsKeyDown(ImGuiKey_S))
-        camPos.y -= 10 / camZoom;
-    if (ImGui::IsKeyDown(ImGuiKey_E))
-        camZoom *= 1.025f;
-    if (ImGui::IsKeyDown(ImGuiKey_Q))
-        camZoom /= 1.025f;
+    // Convert to Vector2f for the Solver::pick API
+    Vector2f pickPos(worldPos.x(), worldPos.y());
 
-    // Camera mouse controls
-    if (ImGui::IsMouseDown(ImGuiMouseButton_Middle))
-        camPos -= float2{ io.MouseDelta.x, -io.MouseDelta.y } / camZoom;
-    camZoom *= powf(1.1f, io.MouseWheel);
+    // Camera Controls (Right Mouse to Pan)
+    if (ImGui::IsMouseDragging(ImGuiMouseButton_Right))
+    {
+        // Simple 1:1 scaling guess, could be improved with depth math
+        float panScale = camDist * 0.002f;
+        camTarget.x() -= io.MouseDelta.x * panScale;
+        camTarget.y() += io.MouseDelta.y * panScale;
+    }
 
-    // Drag box
-    if (io.MouseDown[ImGuiMouseButton_Left])
+    // Zoom
+    camDist *= powf(0.9f, io.MouseWheel);
+    if (camDist < 1.0f)
+        camDist = 1.0f;
+
+    // Drag box (Left Mouse)
+    if (!io.KeyShift && io.MouseDown[ImGuiMouseButton_Left])
     {
         if (!drag)
         {
-            float2 local;
-            Rigid* b;
-            if ((b = solver->pick(mousePos, local)))
-                drag = new Joint(solver, 0, b, mousePos, local, float3{ 1000.0f, 1000.0f, 0.0f });
+            Vector2f localXY;
+            Rigid *b = solver->pick(pickPos, localXY);
+            if (b)
+            {
+                // Create a joint to drag the body
+                // local anchor needs to be 3D. Solver::pick gives us XY local.
+                Vector3f local3D(localXY.x(), localXY.y(), 0.0f);
+
+                // Joint connects World Point (cursor) to Body Point (local)
+                // We use high stiffness for dragging
+                drag = new Joint(solver, nullptr, b, worldPos, local3D, Vector3f(1000, 1000, 1000));
+            }
         }
         else
-            drag->rA = mousePos;
+        {
+            // Update the target point of the drag joint (rA is World Anchor)
+            drag->rA = worldPos;
+        }
     }
     else if (drag)
     {
         delete drag;
-        drag = 0;
+        drag = nullptr;
     }
 
-    // Create box
-    if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+    // Create box (Shift + Click or Double Tap)
+    if ((io.KeyShift && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) ||
         (touchOnly && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)))
     {
-        new Rigid(solver, boxSize, boxDensity, boxFriction, float3{ mousePos.x, mousePos.y, 0.0f },
-            float3{ boxVelocity.x, boxVelocity.y, 0.0f });
+        // Check if we didn't click on UI
+        if (!io.WantCaptureMouse)
+        {
+            new Rigid(solver, boxSize, boxDensity, boxFriction, worldPos, boxVelocity);
+        }
     }
 }
 
@@ -212,31 +253,20 @@ void mainLoop()
                 Uint32 fullscreenFlag = FullScreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0;
                 SDL_SetWindowFullscreen(Window, fullscreenFlag);
             }
-            
             if (event.key.keysym.sym == SDLK_ESCAPE)
-            {
-                #ifndef __EMSCRIPTEN__
-                Running = 0;
-                #endif
-            }
+                Running = false;
         }
         else if (event.type == SDL_QUIT)
-        { 
-            #ifndef __EMSCRIPTEN__
-            Running = 0;
-            #endif
+        {
+            Running = false;
         }
         else if (event.type == SDL_FINGERDOWN)
         {
             int w, h;
             SDL_GetWindowSize(Window, &w, &h);
-            SDL_FingerID id = event.tfinger.fingerId;
-            float2 pos = { event.tfinger.x * w, event.tfinger.y * h };
-            activeFingers[id] = pos;
+            activeFingers[event.tfinger.fingerId] = Vector2f(event.tfinger.x * w, event.tfinger.y * h);
             if (activeFingers.size() != 2)
-            {
                 hasPrevGestureCenter = false;
-            }
         }
         else if (event.type == SDL_FINGERUP)
         {
@@ -249,31 +279,24 @@ void mainLoop()
             {
                 int w, h;
                 SDL_GetWindowSize(Window, &w, &h);
-                float2 center = { event.mgesture.x * w, event.mgesture.y * h };
+                Vector2f center(event.mgesture.x * w, event.mgesture.y * h);
 
-                // Handle panning
+                // Pan
                 if (hasPrevGestureCenter)
                 {
-                    float2 delta = center - prevGestureCenter;
-                    camPos -= float2{ delta.x, -delta.y } / camZoom;
+                    Vector2f delta = center - prevGestureCenter;
+                    float panScale = camDist * 0.002f;
+                    camTarget.x() -= delta.x() * panScale;
+                    camTarget.y() += delta.y() * panScale; // Screen Y is inverted relative to world Y
                 }
                 prevGestureCenter = center;
                 hasPrevGestureCenter = true;
 
-                // Handle zooming (pinch)
+                // Zoom
                 float dDist = event.mgesture.dDist;
                 if (dDist != 0.0f)
                 {
-                    float zoomFactor = 1.0f + dDist * 2.0f;
-                    if (zoomFactor > 0.01f)
-                    {
-                        float2 screenOffset = float2 { center.x, (float)h - center.y } - float2{ (float)w, (float)h } * 0.5f;
-                        float oldZoom = camZoom;
-                        camZoom *= zoomFactor;
-                        float2 oldScreenOffset = screenOffset / oldZoom;
-                        float2 newScreenOffset = screenOffset / camZoom;
-                        camPos += oldScreenOffset - newScreenOffset;
-                    }
+                    camDist /= (1.0f + dDist * 2.0f);
                 }
             }
         }
@@ -283,22 +306,85 @@ void mainLoop()
     int w, h;
     SDL_GetWindowSize(Window, &w, &h);
 
-    glEnable(GL_LINE_SMOOTH);
-    glLineWidth(2.0f);
-    glPointSize(3.0f);
     glViewport(0, 0, w, h);
-    glClearColor(1, 1, 1, 1); 
-    glClear(GL_COLOR_BUFFER_BIT);
+    glClearColor(0.9f, 0.9f, 0.95f, 1.0f); // Slight blue tint for 3D feel
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_CULL_FACE);
+    glEnable(GL_LIGHTING);
+    glEnable(GL_LIGHT0);
+    glEnable(GL_COLOR_MATERIAL);
+
+    // Lighting Setup
+    GLfloat lightPos[] = {10.0f, 20.0f, 30.0f, 1.0f};
+    GLfloat lightAmb[] = {0.2f, 0.2f, 0.2f, 1.0f};
+    GLfloat lightDiff[] = {1.0f, 1.0f, 1.0f, 1.0f};
+    glLightfv(GL_LIGHT0, GL_POSITION, lightPos);
+    glLightfv(GL_LIGHT0, GL_AMBIENT, lightAmb);
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, lightDiff);
+
+    // Projection Matrix (Perspective)
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
-    glOrtho(camPos.x - w / 2 / camZoom, camPos.x + w / 2 / camZoom, camPos.y - h / 2 / camZoom, camPos.y + h / 2 / camZoom, -1, 1);
+    float aspect = (float)w / (float)h;
+    float zNear = 0.1f;
+    float zFar = 1000.0f;
+    float top = zNear * tanf(fov * 0.5f * (PI / 180.0f));
+    float bottom = -top;
+    float right = top * aspect;
+    float left = -right;
+    glFrustum(left, right, bottom, top, zNear, zFar);
+
+    // View Matrix (Camera)
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_CULL_FACE);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-    // ImGUI setup
+    // LookAt (Eye, Target, Up)
+    // Eye = Target + (0, 0, Dist)
+    Vector3f eye = camTarget + Vector3f(0, 0, camDist);
+    Vector3f up(0, 1, 0);
+
+    // Manual LookAt matrix construction for pure OpenGL 1.x
+    Vector3f f = (camTarget - eye).normalized();
+    Vector3f s = f.cross(up).normalized();
+    Vector3f u = s.cross(f);
+
+    float M[16];
+    M[0] = s.x();
+    M[4] = s.y();
+    M[8] = s.z();
+    M[12] = 0;
+    M[1] = u.x();
+    M[5] = u.y();
+    M[9] = u.z();
+    M[13] = 0;
+    M[2] = -f.x();
+    M[6] = -f.y();
+    M[10] = -f.z();
+    M[14] = 0;
+    M[3] = 0;
+    M[7] = 0;
+    M[11] = 0;
+    M[15] = 1;
+    glMultMatrixf(M);
+    glTranslatef(-eye.x(), -eye.y(), -eye.z());
+
+    // Draw Ground Grid (Visual aid)
+    glDisable(GL_LIGHTING);
+    glBegin(GL_LINES);
+    glColor3f(0.8f, 0.8f, 0.8f);
+    for (int i = -20; i <= 20; i++)
+    {
+        glVertex3f((float)i, -20.0f, 0);
+        glVertex3f((float)i, 20.0f, 0);
+        glVertex3f(-20.0f, (float)i, 0);
+        glVertex3f(20.0f, (float)i, 0);
+    }
+    glEnd();
+    glEnable(GL_LIGHTING);
+
+    // UI Logic
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplSDL2_NewFrame();
     ImGui::NewFrame();
@@ -318,7 +404,7 @@ void mainLoop()
     SDL_GL_SwapWindow(Window);
 }
 
-int main(int argc, char* argv[])
+int main(int argc, char *argv[])
 {
     // Initialize SDL
     if (SDL_Init(SDL_INIT_VIDEO) < 0)
@@ -327,91 +413,77 @@ int main(int argc, char* argv[])
         return -1;
     }
 
-    #ifdef EMSCRIPTEN
+#ifdef EMSCRIPTEN
     touchOnly = (bool)emscripten_run_script_int("window.matchMedia('(pointer:coarse)').matches ? 1 : 0");
-    #endif
+#endif
 
-    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);    // Enable multisampling
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 4);
 
-    #ifdef EMSCRIPTEN
+#ifdef EMSCRIPTEN
+    // WebGL setup
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);  // OpenGL ES 3.0 (WebGL2)
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
-    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0);  // No forward-compatible flag
-    #endif
+#endif
 
     // Create the SDL window
-    Window = SDL_CreateWindow("AVBD 2D", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, WinWidth, WinHeight, WindowFlags);
+    Window = SDL_CreateWindow("AVBD 3D", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, WinWidth, WinHeight, WindowFlags);
     if (!Window)
-    {
-        printf("Failed to create window: %s\n", SDL_GetError());
         return -1;
-    }
 
-    // Create the OpenGL context
     Context = SDL_GL_CreateContext(Window);
     if (!Context)
-    {
-        printf("Failed to create OpenGL context: %s\n", SDL_GetError());
-        SDL_DestroyWindow(Window);
-        SDL_Quit();
         return -1;
-    }
-    
+
     SDL_GL_MakeCurrent(Window, Context);
-    SDL_GL_SetSwapInterval(1); // Enable vsync
-    
-    // Setup Dear ImGui context
+    SDL_GL_SetSwapInterval(1);
+
+    // Setup Dear ImGui
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
     (void)io;
 
-    // Scale UI higher for mobile devices
-    #ifdef EMSCRIPTEN
+#ifdef EMSCRIPTEN
     const float uiScale = touchOnly ? 2.0f : 1.0f;
-    #else
+#else
     const float uiScale = 1.0f;
-    #endif
+#endif
 
     ImFontConfig font_config;
     font_config.SizePixels = 13.0f * uiScale;
     io.Fonts->AddFontDefault(&font_config);
 
-    // Setup Dear ImGui style
     ImGui::StyleColorsDark();
+    ImGui::GetStyle().ScaleAllSizes(uiScale);
 
-    // Scale all style elements
-    ImGuiStyle& style = ImGui::GetStyle();
-    style.ScaleAllSizes(uiScale);
-
-    // Setup Platform/Renderer bindings
     ImGui_ImplSDL2_InitForOpenGL(Window, Context);
-    #ifdef __EMSCRIPTEN__
-    ImGui_ImplOpenGL3_Init("#version 300 es");  // WebAssembly
-    #else
-    ImGui_ImplOpenGL3_Init("#version 150");     // Desktop OpenGL
-    #endif
+#ifdef __EMSCRIPTEN__
+    ImGui_ImplOpenGL3_Init("#version 300 es");
+#else
+    ImGui_ImplOpenGL3_Init("#version 120"); // Using 120 for compatibility with fixed-pipeline
+#endif
 
-    // Load scene
-    scenes[currScene](solver);
+    // Setup a default scene (since scenes.h is disabled)
+    // Create a ground (static) and a falling box
+    new Rigid(solver, Vector3f(10, 1, 10), 0.0f, 1.0f, Vector3f(0, -5, 0)); // Static Floor
+    new Rigid(solver, Vector3f(1, 1, 1), 1.0f, 0.5f, Vector3f(0, 5, 0));    // Falling Box
 
-    #ifdef __EMSCRIPTEN__
-    // Use Emscripten's main loop for the web
+#ifdef __EMSCRIPTEN__
     emscripten_set_main_loop(mainLoop, 0, 1);
-    #else
-    // For native builds, use a while loop
+#else
     while (Running)
     {
         mainLoop();
     }
-    #endif
+#endif
 
     // Cleanup
+    delete solver;
+    ImGui_ImplOpenGL3_Shutdown();
+    ImGui_ImplSDL2_Shutdown();
+    ImGui::DestroyContext();
     SDL_GL_DeleteContext(Context);
     SDL_DestroyWindow(Window);
     SDL_Quit();

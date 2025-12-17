@@ -1,18 +1,19 @@
 /*
-* Copyright (c) 2025 Chris Giles
-*
-* Permission to use, copy, modify, distribute and sell this software
-* and its documentation for any purpose is hereby granted without fee,
-* provided that the above copyright notice appear in all copies.
-* Chris Giles makes no representations about the suitability
-* of this software for any purpose.
-* It is provided "as is" without express or implied warranty.
-*/
+ * Copyright (c) 2025 Chris Giles
+ *
+ * Permission to use, copy, modify, distribute and sell this software
+ * and its documentation for any purpose is hereby granted without fee,
+ * provided that the above copyright notice appear in all copies.
+ * Chris Giles makes no representations about the suitability
+ * of this software for any purpose.
+ * It is provided "as is" without express or implied warranty.
+ */
 
 #include "solver.h"
+#include <iostream>
 
-Force::Force(Solver* solver, Rigid* bodyA, Rigid* bodyB)
-    : solver(solver), bodyA(bodyA), bodyB(bodyB), nextA(0), nextB(0)
+Force::Force(Solver *solver, Rigid *bodyA, Rigid *bodyB)
+    : solver(solver), bodyA(bodyA), bodyB(bodyB), nextA(nullptr), nextB(nullptr)
 {
     // Add to solver linked list
     next = solver->forces;
@@ -30,11 +31,17 @@ Force::Force(Solver* solver, Rigid* bodyA, Rigid* bodyB)
         bodyB->forces = this;
     }
 
-    // Set some reasonable defaults
+    // Set defaults
     for (int i = 0; i < MAX_ROWS; i++)
     {
-        J[i] = { 0, 0, 0 };
-        H[i] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+        // J is now a 6D spatial vector (3 linear + 3 angular)
+        J[i].setZero();
+
+        // H is now a scalar effective mass (J * M^-1 * J^T)
+        // Note: The solver calculates the full J*J^T matrix dynamically now,
+        // but this scalar slot remains if you want to cache diagonal preconditioners later.
+        H[i] = 0.0f;
+
         C[i] = 0.0f;
         stiffness[i] = INFINITY;
         fmax[i] = INFINITY;
@@ -46,40 +53,46 @@ Force::Force(Solver* solver, Rigid* bodyA, Rigid* bodyB)
     }
 }
 
-
 Force::~Force()
 {
     // Remove from solver linked list
-    Force** p = &solver->forces;
-    while (*p != this)
+    Force **p = &solver->forces;
+    while (*p && *p != this)
         p = &(*p)->next;
-    *p = next;
 
-    // Remove from body linked lists
+    if (*p)
+        *p = next;
+
+    // Remove from bodyA linked list
     if (bodyA)
     {
         p = &bodyA->forces;
-        while (*p != this)
-            p = (*p)->bodyA == bodyA ? &(*p)->nextA : &(*p)->nextB;
-        *p = nextA;
+        while (*p && *p != this)
+            p = ((*p)->bodyA == bodyA) ? &(*p)->nextA : &(*p)->nextB;
+
+        if (*p)
+            *p = nextA;
     }
 
+    // Remove from bodyB linked list
     if (bodyB)
     {
         p = &bodyB->forces;
-        while (*p != this)
-            p = (*p)->bodyA == bodyB ? &(*p)->nextA : &(*p)->nextB;
-        *p = nextB;
+        while (*p && *p != this)
+            p = ((*p)->bodyA == bodyB) ? &(*p)->nextA : &(*p)->nextB;
+
+        if (*p)
+            *p = nextB;
     }
 }
 
 void Force::disable()
 {
-    // Disable this force by clearing the relavent fields
+    // Disable this force by clearing the relevant fields
     for (int i = 0; i < MAX_ROWS; i++)
     {
-        stiffness[i] = 0;
-        penalty[i] = 0;
-        lambda[i] = 0;
+        stiffness[i] = 0.0f;
+        penalty[i] = 0.0f;
+        lambda[i] = 0.0f;
     }
 }

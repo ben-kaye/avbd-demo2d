@@ -1,13 +1,13 @@
 /*
-* Copyright (c) 2025 Chris Giles
-*
-* Permission to use, copy, modify, distribute and sell this software
-* and its documentation for any purpose is hereby granted without fee,
-* provided that the above copyright notice appear in all copies.
-* Chris Giles makes no representations about the suitability
-* of this software for any purpose.
-* It is provided "as is" without express or implied warranty.
-*/
+ * Copyright (c) 2025 Chris Giles
+ *
+ * Permission to use, copy, modify, distribute and sell this software
+ * and its documentation for any purpose is hereby granted without fee,
+ * provided that the above copyright notice appear in all copies.
+ * Chris Giles makes no representations about the suitability
+ * of this software for any purpose.
+ * It is provided "as is" without express or implied warranty.
+ */
 
 #pragma once
 
@@ -23,65 +23,138 @@
 #include <GL/gl.h>
 #endif
 
-#include "maths.h"
+#include <Eigen/Dense>
+#include <Eigen/Geometry>
 
-#define MAX_ROWS 4                    // Most number of rows an individual constraint can have
-#define PENALTY_MIN 1.0f              // Minimum penalty parameter
-#define PENALTY_MAX 1000000000.0f     // Maximum penalty parameter
-#define COLLISION_MARGIN 0.0005f      // Margin for collision detection to avoid flickering contacts
-#define STICK_THRESH 0.01f            // Position threshold for sticking contacts (ie static friction)
-#define SHOW_CONTACTS true            // Whether to show contacts in the debug draw
+using namespace Eigen;
+
+// Define Vector6f for spatial vectors (not provided by Eigen by default)
+typedef Matrix<float, 6, 1> Vector6f;
+
+#define MAX_ROWS 4                // Most number of rows an individual constraint can have
+#define PENALTY_MIN 1.0f          // Minimum penalty parameter
+#define PENALTY_MAX 1000000000.0f // Maximum penalty parameter
+#define COLLISION_MARGIN 0.0005f  // Margin for collision detection to avoid flickering contacts
+#define STICK_THRESH 0.01f        // Position threshold for sticking contacts (ie static friction)
+#define SHOW_CONTACTS true        // Whether to show contacts in the debug draw
 
 struct Rigid;
 struct Force;
 struct Manifold;
 struct Solver;
-
-// Holds all the state for a single rigid body that is needed by AVBD
-struct Rigid
+struct Pose;
+struct Pose
 {
-    Solver* solver;
-    Force* forces;
-    Rigid* next;
-    float3 position;
-    float3 initial;
-    float3 inertial;
-    float3 velocity;
-    float3 prevVelocity;
-    float2 size;
-    float mass;
-    float moment;
-    float friction;
-    float radius;
+    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 
-    Rigid(Solver* solver, float2 size, float density, float friction, float3 position, float3 velocity = float3{ 0, 0, 0 });
-    ~Rigid();
+    Vector3f position;
+    Quaternionf orientation;
 
-    bool constrainedTo(Rigid* other) const;
-    void draw();
+    Pose() : position(Vector3f::Zero()), orientation(Quaternionf::Identity()) {}
+
+    Pose(const Vector3f &p, const Quaternionf &q) : position(p), orientation(q) {}
+
+    // Computes the 6-DOF difference (Error) between this pose and another.
+    Vector6f getDelta(const Pose &target) const
+    {
+        Vector6f d;
+        // Linear difference
+        d.head<3>() = position - target.position;
+
+        // Angular difference (Approximate for small angles, standard for solvers)
+        Quaternionf q_diff = orientation * target.orientation.conjugate();
+        float sign = (q_diff.w() >= 0.0f) ? 1.0f : -1.0f;
+        d.tail<3>() = 2.0f * sign * q_diff.vec();
+
+        return d;
+    }
+
+    // Integrates a spatial delta (velocity * dt) into the pose.
+    Pose applyDelta(const Vector6f &delta) const
+    {
+        Pose result;
+        result.position = position + delta.head<3>();
+
+        Vector3f omega = delta.tail<3>();
+        Quaternionf dq;
+        dq.w() = 0.0f;
+        dq.vec() = 0.5f * omega;
+
+        // Quaternion integration: manually add coefficients since Eigen doesn't support quaternion +
+        result.orientation.coeffs() = orientation.coeffs() + (dq * orientation).coeffs();
+        result.orientation.normalize();
+        return result;
+    }
 };
 
-// Holds all user defined and derived constraint parameters, and provides a common interface for all forces.
+// ----------------------------------------------------------------------------
+// RIGID BODY
+// ----------------------------------------------------------------------------
+struct Rigid
+{
+    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+
+    Solver *solver;
+    Force *forces;
+    Rigid *next;
+
+    Vector3f size;  // Dimensions
+    float radius;   // Bounding radius
+    float friction; // Coefficient of friction
+
+    // State
+    Pose pose;     // Current P(t)
+    Pose inertial; // Inertial predicted position X(t+dt)
+    Pose initial;  // Initial position at start of step X(t)
+
+    Vector6f velocity;     // V(t) - Spatial Velocity (Linear, Angular)
+    Vector6f prevVelocity; // V(t-1)
+
+    // Inertia
+    float mass;
+    float invMass;
+    Matrix3f inertiaTensor;    // Local inertia tensor
+    Matrix3f invInertiaTensor; // Local inverse inertia
+    Matrix3f invInertiaWorld;  // Cached world inverse inertia
+
+    // Constructor updated to use Eigen types
+    Rigid(Solver *solver, Vector3f size, float density, float friction, Vector3f position, Vector3f linearVel = Vector3f::Zero());
+    ~Rigid();
+
+    bool constrainedTo(Rigid *other) const;
+    void draw();
+
+    // Helper: Get linear velocity at a specific world point (v + w x r)
+    Vector3f getVelocityAtPoint(const Vector3f &worldPoint) const
+    {
+        Vector3f r = worldPoint - pose.position;
+        return velocity.head<3>() + velocity.tail<3>().cross(r);
+    }
+};
+
 struct Force
 {
-    Solver* solver;
-    Rigid* bodyA;
-    Rigid* bodyB;
-    Force* nextA;
-    Force* nextB;
-    Force* next;
+    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 
-    float3 J[MAX_ROWS];
-    float3x3 H[MAX_ROWS];
-    float C[MAX_ROWS];
+    Solver *solver;
+    Rigid *bodyA;
+    Rigid *bodyB;
+    Force *nextA;
+    Force *nextB;
+    Force *next;
+
+    // Updated J to Vector6f to match Rigid::velocity
+    Vector6f J[MAX_ROWS]; // Jacobian rows (Spatial Force vectors)
+    float H[MAX_ROWS];    // Effective Mass (J * M^-1 * J^T) - usually scalar per row
+    float C[MAX_ROWS];    // Constraint error/bias
     float fmin[MAX_ROWS];
     float fmax[MAX_ROWS];
     float stiffness[MAX_ROWS];
     float fracture[MAX_ROWS];
     float penalty[MAX_ROWS];
-    float lambda[MAX_ROWS];
+    float lambda[MAX_ROWS]; // Lagrange multiplier (accumulated impulse)
 
-    Force(Solver* solver, Rigid* bodyA, Rigid* bodyB);
+    Force(Solver *solver, Rigid *bodyA, Rigid *bodyB);
     virtual ~Force();
 
     void disable();
@@ -89,78 +162,74 @@ struct Force
     virtual int rows() const = 0;
     virtual bool initialize() = 0;
     virtual void computeConstraint(float alpha) = 0;
-    virtual void computeDerivatives(Rigid* body) = 0;
+    virtual void computeDerivatives(Rigid *body) = 0;
     virtual void draw() const {}
 };
 
-// Revolute joint + angle constraint between two rigid bodies, with optional fracture
+// ----------------------------------------------------------------------------
+// SPECIFIC CONSTRAINTS
+// ----------------------------------------------------------------------------
+
 struct Joint : Force
 {
-    float2 rA, rB;
-    float3 C0;
+    Vector3f rA, rB; // Anchors in Body Frame
+    Vector3f C0;
     float torqueArm;
     float restAngle;
 
-    Joint(Solver* solver, Rigid* bodyA, Rigid* bodyB, float2 rA, float2 rB, float3 stiffness = float3{ INFINITY, INFINITY, INFINITY },
-        float fracture = INFINITY);
+    Joint(Solver *solver, Rigid *bodyA, Rigid *bodyB, Vector3f rA, Vector3f rB, Vector3f stiffness = {INFINITY, INFINITY, INFINITY}, float fracture = INFINITY);
 
     int rows() const override { return 3; }
-
     bool initialize() override;
     void computeConstraint(float alpha) override;
-    void computeDerivatives(Rigid* body) override;
+    void computeDerivatives(Rigid *body) override;
     void draw() const override;
 };
 
-// Standard spring force
 struct Spring : Force
 {
-    float2 rA, rB;
+    Vector3f rA, rB;
     float rest;
 
-    Spring(Solver* solver, Rigid* bodyA, Rigid* bodyB, float2 rA, float2 rB, float stiffness, float rest = -1);
+    Spring(Solver *solver, Rigid *bodyA, Rigid *bodyB, Vector3f rA, Vector3f rB, float stiffness, float rest = -1);
 
     int rows() const override { return 1; }
-
     bool initialize() override { return true; }
     void computeConstraint(float alpha) override;
-    void computeDerivatives(Rigid* body) override;
+    void computeDerivatives(Rigid *body) override;
     void draw() const override;
 };
 
-// Force which has no physical effect, but is used to ignore collisions between two bodies
 struct IgnoreCollision : Force
 {
-    IgnoreCollision(Solver* solver, Rigid* bodyA, Rigid* bodyB)
+    IgnoreCollision(Solver *solver, Rigid *bodyA, Rigid *bodyB)
         : Force(solver, bodyA, bodyB) {}
 
     int rows() const override { return 0; }
-
     bool initialize() override { return true; }
     void computeConstraint(float alpha) override {}
-    void computeDerivatives(Rigid* body) override {}
+    void computeDerivatives(Rigid *body) override {}
     void draw() const override {}
 };
 
-// Motor force which applies a torque to two rigid bodies to achieve a desired angular speed
 struct Motor : Force
 {
     float speed;
 
-    Motor(Solver* solver, Rigid* bodyA, Rigid* bodyB, float speed, float maxTorque);
+    Motor(Solver *solver, Rigid *bodyA, Rigid *bodyB, float speed, float maxTorque);
 
     int rows() const override { return 1; }
-
     bool initialize() override { return true; }
     void computeConstraint(float alpha) override;
-    void computeDerivatives(Rigid* body) override;
+    void computeDerivatives(Rigid *body) override;
     void draw() const override {}
 };
 
-// Collision manifold between two rigid bodies, which contains up to two frictional contact points
+// ----------------------------------------------------------------------------
+// MANIFOLD
+// ----------------------------------------------------------------------------
 struct Manifold : Force
 {
-    // Used to track contact features between frames
     union FeaturePair
     {
         struct Edges
@@ -173,16 +242,19 @@ struct Manifold : Force
         int value;
     };
 
-    // Contact point information for a single contact
     struct Contact
     {
+        EIGEN_MAKE_ALIGNED_OPERATOR_NEW
         FeaturePair feature;
-        float2 rA;
-        float2 rB;
-        float2 normal;
+        Vector3f rA;     // Contact point local to A
+        Vector3f rB;     // Contact point local to B
+        Vector3f normal; // World space normal
 
-        float3 JAn, JBn, JAt, JBt;
-        float2 C0;
+        // Precomputed Jacobian parts (Spatial Vectors)
+        Vector6f JAn, JBn; // Normal direction Jacobians
+        Vector6f JAt, JBt; // Tangent direction Jacobians
+
+        Vector3f C0;
         bool stick;
     };
 
@@ -190,38 +262,39 @@ struct Manifold : Force
     int numContacts;
     float friction;
 
-    Manifold(Solver* solver, Rigid* bodyA, Rigid* bodyB);
+    Manifold(Solver *solver, Rigid *bodyA, Rigid *bodyB);
 
     int rows() const override { return numContacts * 2; }
-
     bool initialize() override;
     void computeConstraint(float alpha) override;
-    void computeDerivatives(Rigid* body) override;
+    void computeDerivatives(Rigid *body) override;
     void draw() const override;
 
-    static int collide(Rigid* bodyA, Rigid* bodyB, Contact* contacts);
+    static int collide(Rigid *bodyA, Rigid *bodyB, Contact *contacts);
 };
 
-// Core solver class which holds all the rigid bodies and forces, and has logic to step the simulation forward in time
+// ----------------------------------------------------------------------------
+// SOLVER
+// ----------------------------------------------------------------------------
 struct Solver
 {
-    float dt;           // Timestep
-    float gravity;      // Gravity
-    int iterations;     // Solver iterations
+    float dt;
+    float gravity;
+    int iterations;
 
-    float alpha;        // Stabilization parameter
-    float beta;         // Penalty ramping parameter
-    float gamma;        // Warmstarting decay parameter
+    float alpha;
+    float beta;
+    float gamma;
 
-    bool postStabilize; // Whether to apply post-stabilization to the system
+    bool postStabilize;
 
-    Rigid* bodies;
-    Force* forces;
+    Rigid *bodies;
+    Force *forces;
 
     Solver();
     ~Solver();
 
-    Rigid* pick(float2 at, float2& local);
+    Rigid *pick(Vector2f at, Vector2f &local);
     void clear();
     void defaultParams();
     void step();
